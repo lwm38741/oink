@@ -12,7 +12,7 @@ export function useGrant(onGrant: (id: PermissionId) => void | Promise<void>, on
     busy.current.add(id);
     setPending(new Set(busy.current));
     try {
-      if (requested.has(id) && id !== 'files' && onOpenSettings) await onOpenSettings(id);
+      if (requested.has(id) && onOpenSettings) await onOpenSettings(id);
       else {
         await onGrant(id);
         setRequested(previous => new Set(previous).add(id));

@@ -1,12 +1,6 @@
-
-
 export type Hex = string;
 export type DeviceKey = Hex;
 export type GroupKey = Hex;
-
-export interface Point { x: number; y: number }
-export interface Size { w: number; h: number }
-export interface Rect { x: number; y: number; w: number; h: number }
 
 export interface ScreenKey { device: DeviceKey; display: string }
 
@@ -72,7 +66,6 @@ export interface Overview {
   pause: PauseStatus;
   focus_lock: DeviceSummary | null;
   focus: Focus | null;
-  onboarding_done: boolean;
   alerts: Alert[];
 }
 
@@ -128,49 +121,6 @@ export type InterfaceKind = "ethernet" | "wifi" | "vpn" | "other";
 export interface LocalAddress { ip: string; interface: string; kind: InterfaceKind }
 export interface NetworkInfo { addresses: LocalAddress[]; port: number; low_port?: number | null }
 
-export interface DisplayInfo {
-  key: string;
-  name: string;
-  bounds: Rect;
-  pixel_width: number;
-  pixel_height: number;
-  reference_extent: Size | null;
-  rotation_deg: number;
-  is_primary: boolean;
-  is_builtin: boolean;
-  is_virtual: boolean;
-}
-
-export type SizeSource = "reported" | "estimated" | "manual";
-
-export interface Screen {
-  key: ScreenKey;
-  device_name: string;
-  os: Os;
-  display: DisplayInfo;
-
-  size: Size;
-  size_source: SizeSource;
-
-  origin: Point;
-  gain: number;
-  remote_gain?: number;
-  hidden: boolean;
-  device_disabled: boolean;
-
-  online: boolean;
-}
-
-export interface Placement { device: DeviceKey; origin: Point; scale: number }
-
-export interface LayoutGeometry { screens: Screen[]; bounds: Rect }
-export type LayoutSource = "default" | "manual";
-export interface Layout {
-  revision: number;
-  source: LayoutSource;
-  geometry: LayoutGeometry;
-}
-
 export type KeyPreset = "win_feel" | "mac_feel" | "custom" | "none";
 export interface KeyMapping { from: number; to: number }
 export interface SavedCustomKeymap { table: KeyMapping[]; caps_hold?: number | null; caps_split: boolean; allow_fn: boolean }
@@ -182,8 +132,8 @@ export interface ScrollSettings { speed: number }
 export type PointerReference = { type: "last_screen" } | { type: "fixed"; display: string };
 export type PointerScaling = "physical" | "proportional";
 export interface PointerSettings { reference: PointerReference; scaling: PointerScaling; drag_across_devices: boolean }
-export type HotkeyAction = "switch_layout" | "lock_remote_windows" | "toggle_microphone_mute" | "lock_escape" | "lock_focus" | "return_pointer_home" | "toggle_sharing" | "open_window" | "toggle_game_mode" | "pause_all" | "move_pointer_to" | "move_pointer_next";
-export interface Hotkey { action: HotkeyAction; device?: DeviceKey; profile?: string; keys: string[]; enabled: boolean }
+export type HotkeyAction = "lock_remote_windows" | "lock_escape" | "move_pointer_to";
+export interface Hotkey { action: HotkeyAction; device?: DeviceKey; keys: string[]; enabled: boolean }
 export type EventFrequency = "hz125" | "hz250" | "hz500" | "unlimited";
 export interface KeySupport { macos: number[]; windows: number[] }
 export interface InputSettings {
@@ -205,9 +155,6 @@ export interface InputSettings {
   take_foreground_on_leave: boolean;
   /** Windows device-local Quicker compatibility mode (remote mouse buttons injected untagged). */
   quicker_compat?: boolean;
-  /** Device-local: unlock group devices with automatic unlock when this one is unlocked. */
-  sync_unlock_others?: boolean;
-  emergency_hold_ms: number;
   device_gain: number;
   scroll: ScrollSettings;
   pointer: PointerSettings;
@@ -215,47 +162,9 @@ export interface InputSettings {
   gestures_enabled: boolean;
 
   return_pointer_on_display_sleep: boolean;
-  wake_displays_on_input: boolean;
 
-  cursor_trail: boolean;
-  cursor_trail_duration_ms: number;
   /** Group setting, stored and shared with the layout. */
   gap_travel: boolean;
-}
-
-export type CacheCategory = "clipboard_files" | "drag_files" | "provider_catalog" | "provider_materialized" | "provider_temporary" | "delivered_files";
-export interface CacheUsage { categories: { category: CacheCategory; bytes: number; kept_bytes: number }[]; total_bytes: number; incomplete: boolean }
-export interface CacheDevice { device: DeviceKey; usage: CacheUsage }
-export interface CacheDeviceClear { device: DeviceKey; result: { removed_bytes: number; kept_bytes: number; usage: CacheUsage } }
-
-export interface ClipboardSettings {
-  receive?: boolean; send?: boolean; remove_ds_store?: boolean; dedupe?: boolean;
-  // Retained settings IPC fields; every format class is always enabled.
-  text: true; rich_text: true; images: true; files: true; custom: true;
-}
-export type ClipKind = "text" | "html" | "rtf" | "image" | "files" | "custom";
-export type ClipOutcome =
-  | { type: "synced" }
-  | { type: "skipped"; reason: string }
-  | { type: "failed"; message: string };
-export interface ClipActivity { at_ms: number; from_name: string; kinds: ClipKind[]; bytes: number; outcome: ClipOutcome }
-
-export type FileProviderState =
-  | "unsupported"
-  | "checking"
-  | "unregistered"
-  | "not_enabled"
-  | "available"
-  | "disconnected"
-  | "error";
-export interface FileProviderStatus {
-  state: FileProviderState;
-
-  needed: boolean;
-
-  opening: boolean;
-
-  detail: string | null;
 }
 
 export interface PeerStatus {
@@ -269,28 +178,8 @@ export interface PeerStatus {
   link: LinkInfo | null;
   rtt_history_ms: number[];
 }
-export interface SettingsIssue { path: string; kind: "unknown_key" | "defaulted" | "dropped_entry" | "duplicate_entry" }
-export interface StatusView {
-  settings_issues: SettingsIssue[];
-  backend_lifetime: string;
-  backend_uiaccess: boolean | null;
-  service: ServiceState;
-  version: string;
-  uptime_s: number;
-  focus: Focus | null;
-  peers: PeerStatus[];
-  alerts: Alert[];
-}
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
 export interface LogLine { seq: number; at_ms: number; level: LogLevel; target: string; message: string }
-export interface DiagnosticsBundle {
-  path: string;
-  bytes: number;
-  cutoff_complete: boolean | null;
-  included_device_count: number | null;
-  missing_device_count: number | null;
-}
-
 export type PermissionKind = "accessibility" | "input_monitoring" | "local_network" | "firewall" | "system_service" | "audio_capture" | "microphone";
 export type PermissionState = "Granted" | "Denied" | "NotDetermined" | "NotApplicable" | "NotGranted";
 export interface PermissionItem { kind: PermissionKind; state: PermissionState; required: boolean }
@@ -312,48 +201,22 @@ export interface GameModeStatus {
 export type ApiEvent =
   | { type: "mouse_shortcut_recorded"; data: { token: string; keys: string[] } }
   | { type: "no_shared_microphone" }
-  | import('./layoutProfiles').LayoutProfilesEvent
-  | { type: "connection_quality"; data: ConnectionQuality }
-  | { type: "audio_quality"; data: AudioQuality }
-  | { type: "diagnostics_status"; data: DiagnosticRecorderStatus }
   | { type: "launch_at_login"; data: LaunchAtLoginStatus }
   | { type: "audio"; data: AudioStatus }
-  | { type: "audio_stats"; data: AudioStatistics }
-  | { type: "diagnostics_stats"; data: DiagnosticStatistics }
   | { type: "game_mode"; data: GameModeStatus }
   | { type: "overview"; data: Overview }
   | { type: "pause"; data: PauseStatus }
   | { type: "focus"; data: Focus | null }
   | { type: "group"; data: GroupView }
 
-
-
   | { type: "input_transform_edited"; data: { device: DeviceKey; error: string | null } }
 
-  | { type: "layout"; data: Layout }
   | { type: "input_settings"; data: InputSettings }
-  | { type: "cache_usage"; data: CacheDevice[] }
-  | { type: "received_files_usage"; data: ReceivedFilesUsage }
-  | { type: "clipboard_settings"; data: ClipboardSettings }
-  | { type: "clip_activity"; data: ClipActivity }
-  | { type: "file_provider_status"; data: FileProviderStatus }
-  | { type: "file_provider_required" }
   | { type: "permissions"; data: PermissionItem[] }
   | { type: "stats"; data: PeerStatus[] }
   | { type: "log"; data: LogLine }
   | { type: "emergency_stop"; data: EmergencyStop }
-
-  | { type: "show_window" }
-
-  | { type: "wallpapers" };
-
-export interface ScreenWallpaper {
-  key: ScreenKey;
-
-  rev: string;
-
-  image: string;
-}
+  | { type: "show_window" };
 
 export interface EmergencyStop { device: DeviceKey; device_name: string; local: boolean; at_ms: number }
 
@@ -380,35 +243,11 @@ export interface LaunchAtLoginStatus {
 }
 
 export interface BootInfo {
-  open_update_failure?: boolean;
   build: string | null;
   /** "agent": connected to the backend; "none": backend unavailable. */
   backend: "agent" | "none";
   platform: "macos" | "windows" | "linux";
   version: string;
-}
-
-// Diagnostic recorder IPC schema (UI composition belongs to the UI agent).
-export interface DiagnosticRecorderStatus {
-
-  configured_enabled: boolean;
-
-  suspended: boolean;
-
-  enabled: boolean;
-
-  recovering: boolean;
-  bytes: number;
-  limit_bytes: number;
-  queued: number;
-  dropped: number;
-  errors: number;
-  segments: number;
-  /** Retained on-disk rows, local UTC microseconds; uncalibrated remote rows use source UTC. */
-  oldest_utc_us: number | null;
-  newest_utc_us: number | null;
-  corrupt_segments: number;
-  evicted_segments: number;
 }
 
 export type AudioDeviceId = number[];
@@ -570,70 +409,7 @@ export interface AudioStatus {
   estimated_latency_ms: number | null;
 }
 
-/** Samples owned by audio's report cadence; never replace lifecycle/settings. */
-export interface AudioStatistics {
-  capture_levels: AudioCaptureLevels | null;
-  capture_diagnostics: unknown | null;
-  playback_latency_ms: number | null;
-  sent: number;
-  send_dropped: number;
-  sources: AudioStatus["sources"];
-  network_rtt_ms: number | null;
-  estimated_latency_ms: number | null;
-  device_states: {
-    device: AudioDeviceId; age_ms: number; sent: number; send_dropped: number;
-    outputs: AudioOutputLatency[]; receivers: AudioReceiverReport[];
-  }[];
-}
-export type DiagnosticStatistics = Pick<DiagnosticRecorderStatus,
-  "bytes" | "queued" | "dropped" | "errors" | "segments" |
-  "oldest_utc_us" | "newest_utc_us" | "corrupt_segments" | "evicted_segments">;
-
-export interface LiveViews { stats: boolean; card_signals: boolean; group_quality: boolean; audio_quality: boolean; diagnostics: boolean }
-
-export interface QualitySample { at_ms: number; rtt_ms: number | null }
-/** Existing scalar statistics cover one minute; stats_5m covers five minutes. */
-export interface LatencyWindowStats { p50_ms: number | null; p90_ms: number | null; p99_ms: number | null; max_ms: number | null }
-export interface AudioWindowStats { buffer_avg_ms: number | null; bitrate_kbps: number; interruptions: number; output_interruptions: number; discontinuities: number; concealed_ms: number; late_packets: number }
-export interface OutputWindowStats { interruptions: number; discontinuities: number; missing_ms: number; callbacks?: number; callback_over_budget?: number; callback_max_work_us?: number; callback_min_margin_us?: number | null; native_timing_callbacks?: number; native_gap_frames?: number }
-export interface PeerQuality {
-  stats_5m: LatencyWindowStats;
-  device: string;
-  name: string;
-  path: LinkKind;
-  samples: QualitySample[];
-  current_ms: number | null;
-  p50_ms: number | null;
-  p90_ms: number | null;
-  p99_ms: number | null;
-  max_ms: number | null;
-}
-export interface ConnectionQuality { revision: number; sampled_at_ms: number; peers: PeerQuality[] }
-
-/** Desktop notification, drawn by the backend even when the UI is closed. */
-export interface Notification {
-  level: 'notice' | 'info' | 'debug';
-  title: string;
-  description?: string;
-  screen?: ScreenKey;
-  persistent?: boolean;
-}
-export interface NotificationReceipt { id: string; screen: ScreenKey | null; remote: boolean }
-
-export interface AudioDropoutBucket { at_ms: number; interruptions: number; concealed_ns: number; missing_ns: number; late_packets: number; silence_interruptions: number; concealment_interruptions: number; discontinuities: number; output_interruptions?: number }
-export interface AudioQualitySample { at_ms: number; buffer_ms: number | null }
-export interface AudioSourceQuality {
-  stats_5m: AudioWindowStats;
-  kind?: "speaker" | "microphone";
-  device: DeviceKey; name: string; samples: AudioQualitySample[];
-  buffer_avg_ms: number | null;
-  bitrate_kbps: number; interruptions: number; output_interruptions: number; discontinuities: number; concealed_ms: number; late_packets: number; glitches: AudioDropoutBucket[];
-}
-export interface AudioOutputQuality extends OutputWindowStats { stats_5m: OutputWindowStats; interruptions: number; discontinuities: number; missing_ms: number; glitches: AudioDropoutBucket[] }
-export interface AudioQuality { revision: number; sampled_at_ms: number; sources: AudioSourceQuality[]; output: AudioOutputQuality | null }
-
-export type ReceivedFilesCleanup = "never" | "days7" | "days30";
-export interface ReceivedFilesUsage { materialized_bytes:number; incomplete:boolean; time_basis:"received"|"last_used"; cleanup:ReceivedFilesCleanup }
+export interface LiveViews { stats: boolean; card_signals: boolean; }
 
 export interface MicrophonePluginStatus {
   state: 'unsupported'|'not_installed'|'unmanaged'|'installed'|'version_mismatch'|'not_loaded'|'error';

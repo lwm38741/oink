@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Oink",
+  "productName": "KVM Lite",
   "version": "0.3.7",
-  "identifier": "com.hachiwii.oink.ui",
+  "identifier": "io.github.lwm38741.kvmlite.ui",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1440",
@@ -26,7 +26,7 @@
     ],
     "targets": "all",
     "category": "Utility",
-    "shortDescription": "Share keyboard, mouse and clipboard between Mac and Windows",
+    "shortDescription": "Share keyboard, mouse and audio between Mac and Windows",
     "macOS": {
       "minimumSystemVersion": "14.2",
       "infoPlist": "Info.plist"

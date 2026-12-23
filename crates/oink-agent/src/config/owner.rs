@@ -1225,12 +1225,12 @@ mod tests {
             loaded.edit(LocalOption::Unknown(99), u64::MAX, RawValue::Bool(false)),
             Err(ControlFailure::UnsupportedOption)
         );
-        let mut item = loaded.item(LocalOption::ClipboardEnabled).unwrap().into_raw();
+        let mut item = loaded.item(LocalOption::ScreenShared).unwrap().into_raw();
         item.insert(2, u64::MAX.write());
         loaded.set_item(DevicePreference::from_raw(item).unwrap());
         let before = loaded.clone();
         assert_eq!(
-            loaded.edit(LocalOption::ClipboardEnabled, u64::MAX, false.write()),
+            loaded.edit(LocalOption::ScreenShared, u64::MAX, false.write()),
             Err(ControlFailure::StateConflict)
         );
         assert_eq!(loaded, before);

@@ -182,9 +182,6 @@ impl Router {
             if mouse != InputMode::Disabled {
                 self.local_mouse_hidden = false;
             }
-            // End only drags controlled by this physical source. A different
-            // source's drag hosted on this device remains independent.
-            self.dnd_retire_physical_mouse();
             self.cancel_source_contacts();
             let buttons: Vec<_> = self.buttons.drain().collect();
             for (button, target) in buttons {

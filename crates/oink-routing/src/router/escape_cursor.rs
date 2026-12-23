@@ -126,7 +126,7 @@ impl Router {
             return false;
         }
         self.pointer = Some(actual.clone());
-        self.hand_off(dst, self.trail_pointer());
+        self.hand_off(dst);
         true
     }
 }

@@ -208,7 +208,6 @@ impl Router {
             }));
         }
         self.resistance = None;
-        self.dnd_off_edge();
         true
     }
     pub(super) fn system_clip_local_motion(&mut self, dx: f64, dy: f64, cursor: Option<Point>, now: Micros) -> bool {
@@ -233,7 +232,6 @@ impl Router {
             self.local_cursor = Some(at);
         }
         self.resistance = None;
-        self.dnd_off_edge();
         true
     }
     pub(super) fn constrain_system_clip_outputs(&mut self) {

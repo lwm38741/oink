@@ -285,7 +285,6 @@ fn publication_role(destination: &Path) -> &'static str {
         Some("group-state.json") => "group_state",
         Some("addresses.json") => "addresses",
         Some("metadata-cache.cbor") => "facts_cache",
-        Some("clock.json") => "clipboard_clock",
         Some("checkpoint.json") => "telemetry_checkpoint",
         Some("ipc.json") => "ipc_endpoint",
         _ => "local_state",

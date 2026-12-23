@@ -5,7 +5,6 @@ use tauri::AppHandle;
 #[cfg(any(target_os = "macos", test))]
 #[derive(serde::Deserialize)]
 struct MenuLabels {
-    about: String,
     open: String,
     quit: String,
     edit: String,
@@ -64,14 +63,13 @@ pub fn shell_set_language(app: AppHandle, language: UiLanguage) {
 pub fn install(app: &AppHandle, language: UiLanguage) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     let labels = labels(language);
-    let about = MenuItem::with_id(app, "shell-about", &labels.about, true, None::<&str>)?;
     let open = MenuItem::with_id(app, "shell-main", &labels.open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "shell-quit", &labels.quit, true, Some("CmdOrCtrl+Q"))?;
     let product = Submenu::with_items(
         app,
-        "Oink",
+        "KVM Lite",
         true,
-        &[&about, &open, &PredefinedMenuItem::separator(app)?, &quit],
+        &[&open, &PredefinedMenuItem::separator(app)?, &quit],
     )?;
     let edit = Submenu::with_items(
         app,
@@ -116,23 +114,12 @@ pub fn install(_app: &AppHandle, _language: UiLanguage) -> tauri::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use oink_agent::config::UiLanguage;
-
-    #[test]
-    fn about_menu_uses_the_product_name_in_every_language() {
-        assert_eq!(super::labels(UiLanguage::English).about, "About Oink");
-        assert_eq!(super::labels(UiLanguage::SimplifiedChinese).about, "关于 Oink");
-        assert_eq!(super::labels(UiLanguage::Japanese).about, "Oink について");
-        assert_eq!(super::labels(UiLanguage::Korean).about, "Oink에 관하여");
-    }
-
     #[test]
     fn native_menu_catalog_contains_every_complete_language() {
         let catalog = super::catalog();
         for labels in [&catalog.en, &catalog.zh_hans, &catalog.ja, &catalog.ko] {
             assert!(!labels.quit.ends_with('…'), "native Quit has no follow-up dialog");
             for label in [
-                &labels.about,
                 &labels.open,
                 &labels.quit,
                 &labels.edit,

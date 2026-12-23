@@ -9,7 +9,7 @@ import { useAddressEditor } from './useAddressEditor';
 import { AddressDialog } from './AddressDialog';
 import { setLanguage } from '../i18n';
 import type { Device } from './types';
-const device:Device={id:'remote',name:'Remote',os:'mac',group:'offline',ip:'',port:47470,latency:null,lastSeen:null,cursor:'unknown',screen:'unknown',mouse:'unknown',keyboard:'unknown',clipboard:'unknown',speaker:{mode:'unknown',volume:0,volumeKnown:false,muted:false},gameMode:null,unknown:true};
+const device:Device={id:'remote',name:'Remote',os:'mac',group:'offline',ip:'',port:47470,latency:null,lastSeen:null,cursor:'unknown',screen:'unknown',mouse:'unknown',keyboard:'unknown',speaker:{mode:'unknown',volume:0,volumeKnown:false,muted:false},gameMode:null,unknown:true};
 beforeAll(()=>{
   Object.defineProperty(window,'matchMedia',{value:()=>({matches:false,addEventListener(){},removeEventListener(){}})});
   vi.stubGlobal('ResizeObserver',class {observe(){} unobserve(){} disconnect(){}});

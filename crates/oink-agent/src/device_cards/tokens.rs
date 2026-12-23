@@ -20,7 +20,6 @@ pub struct OwnerVersion {
 pub enum CardOptionEdit {
     MouseMode(SharingMode),
     KeyboardMode(SharingMode),
-    ClipboardEnabled(bool),
     ForwardingEnabled(bool),
     KeyboardDisabled(bool),
     ScreenShared(bool),
@@ -34,7 +33,6 @@ impl CardOptionEdit {
         match self {
             Self::MouseMode(_) => 1,
             Self::KeyboardMode(_) => 2,
-            Self::ClipboardEnabled(_) => 3,
             Self::ForwardingEnabled(_) => 4,
             Self::KeyboardDisabled(_) => 5,
             Self::ScreenShared(_) => 6,

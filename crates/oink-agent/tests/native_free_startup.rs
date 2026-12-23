@@ -4,7 +4,7 @@ use oink_agent::{
     api::AgentApi,
     node::{Node, NodeOptions},
 };
-use oink_test_support::{clipboard::FakeClipboard, input::FakeInput};
+use oink_test_support::input::FakeInput;
 use std::{sync::Arc, time::Duration};
 
 fn options(directory: &std::path::Path) -> NodeOptions {
@@ -13,10 +13,9 @@ fn options(directory: &std::path::Path) -> NodeOptions {
         input: Arc::new(FakeInput::new()),
         displays: Vec::new(),
         display_backend: None,
-        clipboard: Some(Arc::new(FakeClipboard::new())),
         mode_switch_in_callback: true,
         capture_reports_key_repeat: false,
-        cursor_trail: false,
+        native_surfaces: false,
     }
 }
 
@@ -36,11 +35,6 @@ async fn assert_native_free(node: &Node) {
     })
     .await
     .unwrap();
-    #[cfg(target_os = "macos")]
-    assert_eq!(
-        node.file_provider_status().unwrap().state,
-        oink_agent::api::FileProviderState::Checking
-    );
 }
 
 #[tokio::test]

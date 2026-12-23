@@ -68,10 +68,9 @@ async fn start(root: &Path, name: &str, port: u16, fresh: bool) -> Node {
                 name,
                 Size::new(400.0 / 686.0, 250.0 / 686.0),
             )]))),
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: false,
-            cursor_trail: false,
+            native_surfaces: false,
         })
         .await;
         match r {
@@ -117,13 +116,13 @@ fn identical(a: &Node, b: &Node) -> bool {
 }
 
 fn gain_of(n: &Node, device: oink_foundation::DeviceId) -> Option<f64> {
-    AgentApi::layout(n)
+    n.link_config()
         .ok()?
-        .geometry
-        .screens
-        .into_iter()
-        .find(|s| s.key.device.0 == device)
-        .map(|s| s.gain)
+        .router_layout()
+        .load()
+        .owners
+        .get(&device)
+        .map(|prefs| prefs.device_gain)
 }
 
 fn describe(nodes: &[&Node]) -> String {
@@ -180,12 +179,8 @@ async fn three_nodes_manual_coordinates_offline_and_restart_scenario() {
     common::pair(&c, &a).await;
     let all = [&a, &b, &c];
     wait_for("all three online and in every layout", 15.0, || {
-        all.iter().all(|n| {
-            n.online_set().len() == 3 && n.layout().0.screens.len() == 3
-                // Layout registers and owner Facts travel independently. A
-                // manual auto-save needs known visibility and the writable target catalog.
-                && common::profile_layout_ready(n)
-        })
+        all.iter()
+            .all(|n| n.online_set().len() == 3 && n.layout().0.screens.len() == 3 && common::layout_ready(n))
     })
     .await;
     assert_eq!(
@@ -299,8 +294,13 @@ async fn three_nodes_manual_coordinates_offline_and_restart_scenario() {
     assert_eq!((g.origin.x, g.origin.y), (gamma_rect.x, gamma_rect.y));
 
     // ---- C 离线时 B 修改：新版本在 A、B 上完全相同，C 的屏幕原样保留。
-    let screen = key(idb, "beta");
-    api(&b, move |n| n.set_screen_gain(screen, 1.0 / 0.73)).await.unwrap();
+    api(&b, |n| {
+        let mut settings = n.input_settings()?;
+        settings.device_gain = 1.0 / 0.73;
+        n.set_input_settings(settings.into())
+    })
+    .await
+    .unwrap();
     wait_for("B owner gain reaches A without editing shared geometry", 10.0, || {
         gain_of(&a, idb) == Some(1.0 / 0.73) && gain_of(&b, idb) == Some(1.0 / 0.73)
     })
@@ -358,18 +358,9 @@ async fn three_nodes_manual_coordinates_offline_and_restart_scenario() {
     }
     assert!(identical(&a, &b) && identical(&a, &c), "{}", describe(&[&a, &b, &c]));
 
-    // Reset uses original geometry while retaining each owner's gain and local options.
-    api(&a, |n| n.reset_initial_layout()).await.unwrap();
-    wait_for("reset initial layout reaches all nodes", 10.0, || {
-        identical(&a, &b) && identical(&a, &c)
-    })
-    .await;
+    // Device-wide gain is an owner preference independent of shared geometry.
     for n in [&a, &b, &c] {
         assert_eq!(gain_of(n, idb), Some(1.0 / 0.73));
-        for screen in n.layout().0.screens {
-            assert_eq!(screen.rect.w, 400.0 / 686.0);
-            assert_eq!(screen.rect.h, 250.0 / 686.0);
-        }
     }
     for n in [&a, &b, &c] {
         n.shutdown().await;

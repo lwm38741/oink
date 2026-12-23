@@ -62,7 +62,7 @@ enum Command {
     Configure(crate::api::PreferencePatch<Settings>, SyncSender<Result<(), String>>),
     Refresh,
     RefreshPermission,
-    PrepareUpdate(SyncSender<Result<(), String>>),
+
     PrepareDriverChange(Arc<AtomicBool>, SyncSender<Result<(), String>>),
     Stop,
     #[cfg(all(test, debug_assertions))]
@@ -191,14 +191,7 @@ impl Handle {
             .map_err(|_| "audio cleanup timed out")??;
         Ok(guard)
     }
-    pub fn prepare_update(&self, deadline: Instant) -> Result<(), String> {
-        let (reply, wait) = mpsc::sync_channel(1);
-        self.commands
-            .send(Command::PrepareUpdate(reply))
-            .map_err(|_| "audio owner unavailable")?;
-        wait.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| "audio cleanup timed out")?
-    }
+
     pub fn stop(&self) {
         let _ = self.commands.send(Command::Stop);
     }
@@ -277,26 +270,7 @@ pub(crate) fn start_link_runtime(
                 );
                 keep_local.store(owner.settings.keep_local_playback, Ordering::Release);
                 owner.keep_local = keep_local;
-                let quality_node = weak.clone();
-                owner.on_quality = Some(Arc::new(move |at_ms, observations, output, final_bucket| {
-                    if let Some(inner) = quality_node.upgrade() {
-                        let node = Node { inner };
-                        let view = {
-                            let mut history = lock(&node.inner.audio_quality);
-                            let observations = observations.into_iter().map(|o| (node.device_name(o.device), o));
-                            if final_bucket {
-                                history.flush(at_ms, observations);
-                            } else {
-                                history.record(at_ms, observations);
-                            }
-                            if let Some(output) = output {
-                                history.record_output(output);
-                            }
-                            history.view(at_ms)
-                        };
-                        node.emit(crate::api::ApiEvent::AudioQuality(view));
-                    }
-                }));
+
                 let statistics_node = weak.clone();
                 owner.on_statistics = Some(Arc::new(move |statistics| {
                     if let Some(inner) = statistics_node.upgrade() {
@@ -320,16 +294,6 @@ pub(crate) fn start_link_runtime(
     });
     Ok((handle, task))
 }
-
-type QualityCallback = Arc<
-    dyn Fn(
-            u64,
-            Vec<crate::audio_quality::Observation>,
-            Option<[Option<oink_audio::sink::DropoutBucket>; oink_audio::sink::QUALITY_SECONDS]>,
-            bool,
-        ) + Send
-        + Sync,
->;
 
 /// Native loopback can legitimately stop callbacks while idle. Missing frames
 /// trigger a bounded reopen probe, never a silence/permission diagnosis. Zero
@@ -383,8 +347,6 @@ enum CaptureRetirement {
 }
 
 struct Receiver {
-    quality_callback: Option<QualityCallback>,
-    peer: DeviceId,
     stream: oink_network::link::StreamId,
     format: Negotiated,
     source: Option<oink_audio::sink::Source>,
@@ -405,38 +367,8 @@ impl Receiver {
         let callback = reader.clone();
         port.set_sleep_detector(Arc::new(move |now| callback.bursts.asleep(now)));
     }
-    fn quality_observation(&self, now: Instant, retiring: bool) -> crate::audio_quality::Observation {
-        crate::audio_quality::Observation {
-            device: self.peer,
-            kind: self.reader.kind,
-            buffer_ms: (!retiring && !self.reader.bursts.asleep(now))
-                .then(|| self.source.as_ref().map_or(0., |s| s.stats().buffered_ms)),
-            bytes: self.reader.payload_bytes(),
-            bitrate: self.format.format.config().bitrate,
-            glitches: self
-                .reader
-                .dropouts
-                .snapshot((oink_audio::diagnostics::monotonic_us(now).max(0) / 1000) as u64),
-            session: self.reader.quality_id,
-        }
-    }
 }
-impl Drop for Receiver {
-    fn drop(&mut self) {
-        if self.reader.payload_bytes() > 0
-            && let Some(callback) = &self.quality_callback
-        {
-            let now = Instant::now();
-            // Flush the final partial counter bucket before losing this session.
-            callback(
-                (oink_audio::diagnostics::monotonic_us(now).max(0) / 1000) as u64,
-                vec![self.quality_observation(now, true)],
-                None,
-                true,
-            );
-        }
-    }
-}
+
 struct StartingPlayback {
     result: mpsc::Receiver<Result<Box<dyn PlaybackStream>, String>>,
     at: Instant,
@@ -482,9 +414,9 @@ struct Owner {
     on_statistics: Option<Arc<dyn Fn(crate::api::AudioStatistics) + Send + Sync>>,
     published_state: Option<Status>,
     peer_outputs: BTreeMap<DeviceId, PeerOutputs>,
-    quality_at: Instant,
+
     output_quality: Arc<oink_audio::sink::DropoutCounters>,
-    on_quality: Option<QualityCallback>,
+
     volume: Arc<oink_foundation::snapshot::Snapshot<Option<Arc<dto::AudioSessionContext>>>>,
     keep_local: Arc<AtomicBool>,
     store: Arc<Mutex<AgentConfig>>,
@@ -669,9 +601,9 @@ impl Owner {
             state,
             on_status: None,
             on_statistics: None,
-            quality_at: Instant::now(),
+
             output_quality: Default::default(),
-            on_quality: None,
+
             published_state: None,
             peer_outputs: BTreeMap::new(),
             volume,
@@ -809,7 +741,6 @@ impl Owner {
                 command = commands.recv() => match command {
                     Some(Command::Stop) | None => break,
                     Some(Command::PrepareDriverChange(active, reply)) => { let result = self.prepare_driver_change(active); let _ = reply.send(result); },
-                    Some(Command::PrepareUpdate(reply)) => { let result = self.suspend_for_update(); let _ = reply.send(result); },
                     Some(Command::RefreshPermission) => self.permission_observer.request(),
                     Some(Command::Refresh) => { crate::microphone_plugin::devices_changed(); self.platform.invalidate_devices(); self.discovery.changed(); if !self.driver_change_active() { self.refresh_microphone(); } },
                     Some(Command::Configure(settings, reply)) => self.configure(settings, reply),
@@ -1453,8 +1384,6 @@ impl Owner {
             self.receivers.entry(source.peer).or_insert_with(|| {
                 let links = self.links.clone();
                 Receiver {
-                    quality_callback: self.on_quality.clone(),
-                    peer: source.peer,
                     stream: source.packets.follows(),
                     format: Negotiated {
                         generation: source.stream_id,
@@ -1927,27 +1856,7 @@ impl Owner {
                 );
             }
         }
-        if now.saturating_duration_since(self.quality_at) >= Duration::from_millis(250) {
-            self.quality_at +=
-                Duration::from_millis((now.saturating_duration_since(self.quality_at).as_millis() / 250) as u64 * 250);
-            if let Some(on_quality) = &self.on_quality {
-                let observations = self
-                    .receivers
-                    .iter()
-                    .filter(|(_, r)| r.reader.payload_bytes() > 0)
-                    .map(|(_, r)| r.quality_observation(now, false))
-                    .chain(self.microphone_quality(now))
-                    .collect();
-                on_quality(
-                    (oink_audio::diagnostics::monotonic_us(now).max(0) / 1000) as u64,
-                    observations,
-                    Some(
-                        self.output_quality_snapshot((oink_audio::diagnostics::monotonic_us(now).max(0) / 1000) as u64),
-                    ),
-                    false,
-                );
-            }
-        }
+
         if let Some(encoded) = &mut self.encoded {
             while let Some(observation) = encoded.observation() {
                 self.capture_observations += 1;
@@ -2079,40 +1988,14 @@ impl Owner {
                     );
                 });
                 for (peer, receiver) in &mut self.receivers {
-                    let report_active = receiver.events.summary(*peer, receiver.format.format);
+                    receiver.events.summary(*peer, receiver.format.format);
                     let peer = *peer;
                     let Some(source) = &mut receiver.source else {
                         continue;
                     };
                     let rejections = source.take_rejections();
                     let stats = source.stats();
-                    if report_active
-                        && stats.buffered_ms.is_finite()
-                        && stats.buffered_ms >= 0.0
-                        && let Some(p) = crate::telemetry::producer().as_ref()
-                        && let Some(generation) = p.generation()
-                    {
-                        crate::telemetry::projections::audio_distribution_value(
-                            p,
-                            generation,
-                            oink_telemetry::Metric::AudioBuffered {
-                                stage: oink_telemetry::AudioStage::Total,
-                            },
-                            receiver.format.format,
-                            (stats.buffered_ms * 1000.0) as u64,
-                        );
-                        for latency in &self.output_latencies {
-                            if let Some(ms) = latency.reported_latency_ms.filter(|ms| ms.is_finite() && *ms >= 0.0) {
-                                crate::telemetry::projections::audio_distribution_value(
-                                    p,
-                                    generation,
-                                    oink_telemetry::Metric::AudioReportedOutputLatency,
-                                    receiver.format.format,
-                                    (ms * 1000.0) as u64,
-                                );
-                            }
-                        }
-                    }
+
                     let stream = receiver.stream;
                     report::submit(move || {
                         tracing::debug!(?peer, ?rejections, ?stats, monotonic_us = at, "audio receiver timing");

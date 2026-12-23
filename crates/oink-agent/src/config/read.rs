@@ -89,18 +89,6 @@ impl Reader {
         serde_json::from_value(Value::Object(accepted)).expect("validated settings fields")
     }
 
-    fn optional_object<T: Serialize + DeserializeOwned>(&mut self, value: Value, default: T, path: &str) -> Value {
-        if value.is_null() {
-            return value;
-        }
-        // A malformed optional object falls back to None, rather than enabling it.
-        if !value.is_object() {
-            self.issue(path.into(), SettingsIssueKind::Defaulted);
-            return Value::Null;
-        }
-        serde_json::to_value(self.object(value, default, path)).unwrap()
-    }
-
     fn entries<T: Serialize + DeserializeOwned>(&mut self, value: Value, path: &str) -> Value {
         let Value::Array(entries) = value else { return value };
         Value::Array(
@@ -131,7 +119,6 @@ impl Reader {
             "settings.theme_accent" => {
                 serde_json::to_value(self.object(value, super::ThemeAccent::default(), path)).unwrap()
             }
-            "settings.clipboard" => self.optional_object(value, crate::clip::default_settings(), path),
             "settings.routing.damping" => {
                 serde_json::to_value(self.object(value, oink_routing::damping::DampingConfig::default(), path)).unwrap()
             }

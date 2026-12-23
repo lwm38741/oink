@@ -13,8 +13,6 @@ impl Node {
         if let Some(audio) = self.inner.audio.get() {
             audio.refresh_permission();
         }
-        #[cfg(target_os = "macos")]
-        self.inner.file_provider_wake.notify_one();
     }
 
     pub(super) fn current_displays(&self) -> anyhow::Result<Vec<DisplayInfo>> {
@@ -96,9 +94,6 @@ impl Node {
                     .native_services
                     .then(oink_audio::power::Monitor::new)
                     .and_then(Result::ok);
-                let mut mirror_hold = oink_input::power::Hold::default();
-                let mut mirror_activity = None;
-                let mut mirror_error = None;
                 let mut previous_power = oink_audio::power::State::default();
                 let mut pending_power = None;
                 #[cfg(windows)]
@@ -113,15 +108,11 @@ impl Node {
                 let mut last_capture = None;
                 let mut volume_probe_attached = false;
                 let mut last_pointer = None;
-                let mut last_capture_application = None;
+
                 let mut last_session = None;
-                let mut unlock_edge = crate::auto_unlock::sync::UnlockEdge::default();
-                let mut display_revision = 0;
-                let mut enumerated = None;
+
                 let mut display_retry_at = None;
                 let mut display_fallback_at = Instant::now() + Duration::from_secs(30);
-                let mut native_retry_at = None;
-                let mut native_backoff = Duration::from_secs(2);
                 loop {
                     let Some(inner) = weak.upgrade() else { break };
                     if *inner.stop.borrow() {
@@ -147,56 +138,18 @@ impl Node {
                         Err(error) => tracing::warn!(?error, "session pause transition pending"),
                     }
                     let backend = node.input_backend();
-                    let observation_started = Instant::now();
                     let session_observation = backend.session_lock_observation();
                     let session = session_observation.state;
                     if last_session != Some(session) {
-                        crate::auto_unlock::record_session_lock_diagnostic_timed(
-                            session_observation,
-                            1,
-                            Some(observation_started.elapsed()),
-                        );
                         input.send(InputCommand::SessionLocked(session));
                         last_session = Some(session);
-                    }
-                    if unlock_edge.observe(session) {
-                        // Ordinary pool: the Windows own-unlock check is a local RPC.
-                        let edge = node.clone();
-                        node.inner
-                            .rt
-                            .spawn_blocking(move || crate::auto_unlock::local_unlock_edge(&edge));
                     }
                     let now = Instant::now();
                     let refresh_displays = dirty.swap(false, Ordering::AcqRel)
                         || display_retry_at.is_some_and(|at| now >= at)
                         || (!display_notifications && now >= display_fallback_at);
-                    if !remote_desktop && (refresh_displays || native_retry_at.is_some_and(|at| now >= at)) {
-                        // Reconfiguration callbacks also cover mode identity changes
-                        // whose visible bounds stay equal. Never read native state
-                        // on the idle profile clock; retry only failed observations.
-                        if refresh_displays {
-                            native_backoff = Duration::from_secs(2);
-                        }
-                        match node.observe_native_arrangement("observer") {
-                            Ok(_) => native_retry_at = None,
-                            Err(error) if error.code == crate::layout_profiles::types::ErrorCode::Unsupported => {
-                                native_retry_at = None;
-                            }
-                            Err(_) => {
-                                native_retry_at = Some(Instant::now() + native_backoff);
-                                native_backoff = (native_backoff * 2).min(Duration::from_secs(30));
-                            }
-                        }
-                    }
                     if refresh_displays && !remote_desktop {
                         display_fallback_at = Instant::now() + Duration::from_secs(30);
-                        let _arrangement = lock(&node.inner.profiles.native.observation_gate);
-                        #[cfg(windows)]
-                        if let Err(error) = node.follow_windows_reconnections() {
-                            tracing::warn!(%error,"Windows display reactivation preference update failed");
-                            display_retry_at = Some(Instant::now() + Duration::from_millis(250));
-                            continue;
-                        }
                         match node.current_displays() {
                             Ok(displays) => {
                                 if displays.is_empty() {
@@ -214,23 +167,12 @@ impl Node {
                                     );
                                     continue;
                                 }
-                                if let Some(diag) = node.inner.diagnostics.get().filter(|d| d.recorder.enabled()) {
-                                    if enumerated.as_ref() != Some(&displays) {
-                                        display_revision += 1;
-                                        diag.recorder.display_enumerated(&displays, display_revision);
-                                        enumerated = Some(displays.clone());
-                                    }
-                                } else {
-                                    enumerated = None;
-                                }
+
                                 group.local_displays_changed(displays.clone());
                                 match node.current_active_displays() {
                                     Ok(active) => {
                                         input.send(InputCommand::LocalDisplays(active.clone()));
                                         node.update_notification_displays(&active);
-                                        if let Some(trail) = node.inner.cursor_trail.get() {
-                                            trail.set_displays(active);
-                                        }
                                     }
                                     Err(error) => {
                                         input.send(InputCommand::LocalDisplayFailure);
@@ -261,11 +203,9 @@ impl Node {
                             pending_power = Some(state);
                             environment.system_sleeping = state.sleeping;
                             if state.sleeping {
-                                let _ = mirror_hold.apply(oink_input::power::State::default());
                                 group.sleep();
                             } else {
                                 group.wake();
-                                crate::usage_days::system_resumed();
                             }
                         }
                         if let Some(state) = pending_power
@@ -277,14 +217,6 @@ impl Node {
                             pending_power = None;
                         }
                     }
-                    node.power_tick(
-                        Instant::now(),
-                        environment.system_sleeping,
-                        session == Some(true),
-                        &mut mirror_hold,
-                        &mut mirror_activity,
-                        &mut mirror_error,
-                    );
                     if let Some(asleep) = power.as_mut().and_then(|power| power.poll()) {
                         environment.displays_asleep = asleep;
                     }
@@ -362,23 +294,7 @@ impl Node {
                     let observation = (scope, comparable, hidden, eligible, status.game_mode);
                     let detecting = eligible && sample.is_some_and(|s| s.hidden && s.application_hidden != Some(false));
                     if last_pointer != Some(observation) || detecting || status.game_mode {
-                        let application = sample.and_then(|s| {
-                            if let Some((pid, application)) = last_capture_application
-                                && pid == s.foreground
-                            {
-                                return Some(application);
-                            }
-                            let bundle = backend.foreground_bundle_id(s.foreground)?;
-                            let application = crate::diagnostics::capture::Application::new(s.foreground, &bundle)?;
-                            last_capture_application = Some((s.foreground, application));
-                            Some(application)
-                        });
-                        input.send(InputCommand::PointerSample {
-                            scope,
-                            application,
-                            sample,
-                            hidden,
-                        });
+                        input.send(InputCommand::PointerSample { scope, sample, hidden });
                         last_pointer = Some(observation);
                     }
                     let capture = (backend.capture_active(), status.locked_device);
@@ -417,12 +333,7 @@ impl Node {
 impl Node {
     pub(super) fn start_observers(&self) -> anyhow::Result<()> {
         self.start_platform_observer()?;
-        #[cfg(target_os = "macos")]
-        if self.native_services_enabled() {
-            lock(&self.inner.tasks).push(crate::file_provider::spawn(self));
-        }
-        let mut diagnostic_status = self.inner.diagnostics.get().unwrap().recorder.status_changes();
-        let mut diagnostic_revision = *diagnostic_status.borrow_and_update();
+
         let mut changes = self.link_config()?.subscribe();
         let mut stop = self.stop_receiver();
         let node = self.clone();
@@ -435,31 +346,14 @@ impl Node {
             loop {
                 tokio::select! {
                     _ = stop.changed() => break,
-                    result = diagnostic_status.changed() => {
-                        if result.is_err() { break; }
-                        let revision = *diagnostic_status.borrow_and_update();
-                        let status = node.inner.diagnostics.get().unwrap().recorder.status();
-                        if revision.0 != diagnostic_revision.0 {
-                            node.emit(ApiEvent::DiagnosticsStatus(status.clone()));
-                        }
-                        if revision.1 != diagnostic_revision.1 {
-                            node.emit(ApiEvent::DiagnosticsStats((&status).into()));
-                        }
-                        diagnostic_revision = revision;
-                    },
+
                     change = changes.next() => match change {
-                        Some(crate::config_module::ConfigChange::PowerState{group,boot,received,value})=>node.receive_power(group,boot,received,value),
                         Some(crate::config_module::ConfigChange::DeviceControl{peer,message})=>node.receive_device_control(peer.into(),message),
                         Some(crate::config_module::ConfigChange::PairingEvent(event))=>node.emit((*event).into()),
-                        Some(crate::config_module::ConfigChange::BlockedDevices)=>{
-                            if let Ok(snapshot)=node.link_config().and_then(|group|group.blocked_devices()){node.emit(ApiEvent::BlockedDevices{snapshot});}
-                        },
                         Some(_) => { node.apply_hotkeys(&node.effective_hotkeys()); node.emit(ApiEvent::InputSettings(crate::agent_api::input_settings(&node))); node.emit_layout(); node.emit_group(); node.prelogin_changed(); },
                         None => break,
                     },
-                    deadline = sample.tick() => {
-                        node.inner.reports.ingress.drain_realtime();
-                        node.sample_rtt(statistics_sample_time(deadline.into_std(), Instant::now()));
+                    _ = sample.tick() => {
                         node.reconcile_controls();
                         node.refresh_device_cards();
                         if lock(&node.inner.sinks).iter().any(|s| s.views.card_signals)
@@ -467,15 +361,13 @@ impl Node {
                         {
                             node.emit(ApiEvent::DeviceCardSignals(signals));
                         }
-                        if let Ok(input) = node.input_thread() {
+                        if node.has_stats_subscribers() && let Ok(input) = node.input_thread() {
                             let now = Instant::now();
                             let mut timings = input.take_injection_timing(now);
                             timings.window_us = now.saturating_duration_since(previous_input_sample).as_micros() as u64;
                             previous_input_sample = now;
                             oink_input::timing::take_capture(&mut timings);
-                            crate::telemetry::projections::input_window(&node.inner.reports.ingress, &timings);
-                            node.inner.diagnostics.get().unwrap().recorder.record(crate::diagnostics::Event::InputTiming(timings.clone()));
-                            if node.has_stats_subscribers() { node.emit(ApiEvent::InputStats(timings)); }
+                            node.emit(ApiEvent::InputStats(timings));
                         }
                         continue;
                     },
@@ -496,60 +388,6 @@ impl Node {
             }
         })));
         Ok(())
-    }
-    fn sample_rtt(&self, sampled_at: Instant) {
-        if let Some(links) = self.inner.links.get() {
-            let table = links.links();
-            // The existing ordinary-thread sample timer records the published
-            // owner snapshots even with no UI subscriber or diagnostic export.
-            // Otherwise the recorder retains only join-time RTT/scheduler values.
-            if let Some(diagnostics) = self.inner.diagnostics.get() {
-                diagnostics.recorder.sample_links(&table);
-                diagnostics.recorder.sample_scheduler(&links.scheduler());
-            }
-            let now = crate::connection_quality::now_ms_at(sampled_at);
-            let requested = lock(&self.inner.sinks).iter().any(|s| s.views.group_quality);
-            let quality = {
-                let mut history = lock(&self.inner.quality);
-                history.record(
-                    now,
-                    table.links.iter().filter(|l| table.ready(l.peer)).map(|link| {
-                        (
-                            link.peer,
-                            self.device_name(link.peer),
-                            match link.path {
-                                oink_network::link::LinkPath::Direct => crate::api::LinkKind::Direct,
-                                oink_network::link::LinkPath::Relayed { via } => crate::api::LinkKind::Relay {
-                                    via: via.into(),
-                                    via_name: self.device_name(via),
-                                },
-                            },
-                            link.rtt.map(|rtt| rtt.as_secs_f64() * 1000.),
-                        )
-                    }),
-                );
-                requested.then(|| history.view(now))
-            };
-            if let Some(quality) = quality {
-                self.emit(ApiEvent::ConnectionQuality(quality));
-            }
-            for link in &table.links {
-                if let Some(rtt) = link.rtt
-                    && let Some(generation) = self.inner.reports.ingress.generation()
-                {
-                    crate::telemetry::projections::distribution_value(
-                        &self.inner.reports.ingress,
-                        generation,
-                        oink_telemetry::Metric::NetworkRtt,
-                        rtt.as_micros().min(u64::MAX as u128) as u64,
-                        None,
-                    );
-                }
-            }
-        }
-        if self.has_stats_subscribers() {
-            self.emit(ApiEvent::Stats(crate::agent_api::peer_statuses(self)));
-        }
     }
 }
 
@@ -595,9 +433,6 @@ mod notification_tests {
 // Bucket by the fixed sampling schedule, not the executor wake-up time: a
 // subsecond early/late wake otherwise becomes duplicate seconds and false gaps.
 // After a stall, record only the current bucket; skipped seconds remain missing.
-fn statistics_sample_time(deadline: Instant, observed: Instant) -> Instant {
-    deadline + Duration::from_secs(observed.saturating_duration_since(deadline).as_secs())
-}
 
 pub(crate) fn statistics_interval() -> tokio::time::Interval {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -629,24 +464,6 @@ fn poll_statistics(sample: &mut tokio::time::Interval) -> std::task::Poll<tokio:
 }
 
 #[cfg(all(test, debug_assertions))]
-#[test]
-fn statistics_timestamps_follow_deadlines_not_subsecond_wakeup_jitter() {
-    let start = Instant::now();
-    let mut times = Vec::new();
-    for (second, early) in [(1, false), (2, true), (3, false), (4, true)] {
-        let deadline = start + Duration::from_secs(second);
-        let wake = if early {
-            deadline - Duration::from_micros(800)
-        } else {
-            deadline + Duration::from_micros(264)
-        };
-        let sample = statistics_sample_time(deadline, wake);
-        times.push(sample.saturating_duration_since(start).as_millis());
-    }
-    assert_eq!(times, [1000, 2000, 3000, 4000]);
-}
-
-#[cfg(all(test, debug_assertions))]
 #[tokio::test(start_paused = true)]
 async fn statistics_deadlines_keep_phase_after_a_late_executor_turn() {
     let start = tokio::time::Instant::now();
@@ -658,25 +475,5 @@ async fn statistics_deadlines_keep_phase_after_a_late_executor_turn() {
     assert!(
         poll_statistics(&mut interval).is_ready(),
         "timer phase drifted after a late wakeup"
-    );
-}
-
-#[cfg(all(test, debug_assertions))]
-#[test]
-fn statistics_stalls_record_only_the_current_bucket_without_backfill() {
-    let start = Instant::now();
-    let deadline = start + Duration::from_secs(1);
-    let wake = start + Duration::from_millis(4200);
-    let sample = statistics_sample_time(deadline, wake);
-    assert_eq!(sample.duration_since(start), Duration::from_secs(4));
-    let peer = oink_foundation::DeviceId([2; 32]);
-    let mut history = crate::connection_quality::History::default();
-    for at_ms in [1000, sample.duration_since(start).as_millis() as u64] {
-        history.record(at_ms, [(peer, "Peer".into(), crate::api::LinkKind::Direct, Some(4.))]);
-    }
-    let view = history.view(4200);
-    assert_eq!(
-        view.peers[0].samples.iter().map(|s| s.at_ms).collect::<Vec<_>>(),
-        [1000, 4000]
     );
 }

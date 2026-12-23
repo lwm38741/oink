@@ -38,8 +38,6 @@ pub const SETTINGS_FILE: &str = "settings.json";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub reports: oink_telemetry::ReportConsent,
-    pub diagnostics_enabled: bool,
     pub audio: oink_audio::Settings,
     #[serde(skip)]
     pub microphone: oink_audio::microphone::Settings,
@@ -47,13 +45,9 @@ pub struct Settings {
     pub device_name: Option<String>,
     pub routing: RoutingSettings,
     pub event_frequency: oink_display::layout::EventFrequency,
-    pub onboarding_done: bool,
     /// Confirmation only; the operating system owns the actual login-item state.
     pub launch_at_login_configured: bool,
     pub hotkeys: Option<Vec<crate::api::Hotkey>>,
-    pub clipboard: Option<oink_clipboard::policy::Settings>,
-    pub file_provider_placeholder_pool: bool,
-    pub received_files_cleanup: crate::api::ReceivedFilesCleanup,
     pub log_level: LogLevel,
     pub log_max_mb: LogMaxMb,
     pub ui_language: UiLanguage,
@@ -61,21 +55,12 @@ pub struct Settings {
     pub theme_mode: ThemeMode,
     pub theme_accent: ThemeAccent,
     pub show_status_icon: bool,
-    pub confirm_quit: bool,
-    pub paste_as_file: bool,
-    pub emergency_hold_ms: EmergencyHoldMs,
-    /// 同步解锁其它设备: device-local, never replicated; default off.
-    pub sync_unlock_others: bool,
-    #[serde(skip)]
-    pub clipboard_enabled: bool,
     #[serde(skip)]
     pub screen_shared: bool,
     #[serde(skip)]
     pub screen_preferences: ScreenPreferences,
     #[serde(skip)]
     pub speed_mode: SpeedMode,
-    #[serde(skip)]
-    pub cursor_trail_duration_ms: u32,
     #[serde(skip)]
     pub input_transform: oink_foundation::input_transform::InputTransform,
     #[serde(skip)]
@@ -91,19 +76,16 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            reports: Default::default(),
-            diagnostics_enabled: true,
             audio: Default::default(),
             microphone: Default::default(),
             device_name: None,
-            routing: RoutingSettings::default(),
+            routing: RoutingSettings {
+                wake_displays_on_input: false,
+                ..RoutingSettings::default()
+            },
             event_frequency: Default::default(),
-            onboarding_done: false,
             launch_at_login_configured: false,
             hotkeys: Some(crate::agent_api::default_hotkeys()),
-            clipboard: Some(crate::clip::default_settings()),
-            file_provider_placeholder_pool: true,
-            received_files_cleanup: Default::default(),
             log_level: LogLevel::Info,
             log_max_mb: LogMaxMb::default(),
             ui_language: UiLanguage::Auto,
@@ -111,16 +93,10 @@ impl Default for Settings {
             theme_mode: ThemeMode::System,
             theme_accent: ThemeAccent::default(),
             show_status_icon: true,
-            confirm_quit: true,
-            paste_as_file: true,
-            emergency_hold_ms: EmergencyHoldMs::default(),
-            sync_unlock_others: false,
-            clipboard_enabled: true,
             screen_shared: true,
             screen_preferences: ScreenPreferences::default(),
             speed_mode: SpeedMode::Physical,
-            cursor_trail_duration_ms: 270,
-            input_transform: oink_foundation::input_transform::InputTransform::initial(std::env::consts::OS),
+            input_transform: oink_foundation::input_transform::InputTransform::local_initial(std::env::consts::OS),
             // Mac starts with game mode off; Windows keeps automatic detection.
             game_mode: if cfg!(target_os = "macos") {
                 GameModePreference::Off
@@ -128,7 +104,7 @@ impl Default for Settings {
                 GameModePreference::Auto
             },
             accept_contacts: true,
-            sync_system_arrangement: true,
+            sync_system_arrangement: false,
             disable_hidden_displays: false,
         }
     }
@@ -272,6 +248,12 @@ impl AgentConfig {
             deferred: None,
         };
         extended |= reader.repaired;
+        // Migrate the local owner, not a remote replica. Save through the
+        // ordinary revisioned path so stock Windows peers see the repaired map.
+        #[cfg(target_os = "macos")]
+        {
+            extended |= config.settings.input_transform.upgrade_mac_windows();
+        }
         if extended {
             config.save()?;
         }
@@ -500,8 +482,18 @@ mod tests {
             raw,
             "saved custom data must survive the typed owner projection"
         );
-        config.update(|s| s.input_transform = typed).unwrap();
+        config.update(|s| s.input_transform = typed.clone()).unwrap();
         let reloaded = AgentConfig::load_from_with_device_name(home.path(), "source".into()).unwrap();
+        if cfg!(target_os = "macos") {
+            let mut expected = typed;
+            assert!(expected.upgrade_mac_windows());
+            // The retained owner store preserves existing HID row order.
+            let mut got = reloaded.settings.input_transform.clone();
+            got.windows.keyboard.table.sort_by_key(|m| m.from);
+            expected.windows.keyboard.table.sort_by_key(|m| m.from);
+            assert_eq!(got, expected);
+            raw = write_transform(&reloaded.settings.input_transform);
+        }
         assert_eq!(write_transform(&reloaded.settings.input_transform), raw);
         assert_eq!(reloaded.owner().value(LocalOption::InputTransform), Some(raw));
         let saved = reloaded.settings.input_transform.windows.keyboard.saved_custom.clone();
@@ -557,10 +549,22 @@ mod tests {
         config
             .update(|s| s.input_transform.windows.keyboard = keyboard.clone())
             .unwrap();
-        let raw = config.owner().value(LocalOption::InputTransform);
+        let mut expected = config.settings.input_transform.clone();
+        if cfg!(target_os = "macos") {
+            assert!(expected.upgrade_mac_windows());
+        }
         let restarted = AgentConfig::load_from_with_device_name(home.path(), "source".into()).unwrap();
-        assert_eq!(restarted.settings.input_transform.windows.keyboard, keyboard);
-        assert_eq!(restarted.owner().value(LocalOption::InputTransform), raw);
+        assert_eq!(restarted.settings.input_transform, expected);
+        assert_eq!(
+            restarted.owner().value(LocalOption::InputTransform),
+            Some(write_transform(&expected))
+        );
+        let again = AgentConfig::load_from_with_device_name(home.path(), "source".into()).unwrap();
+        assert_eq!(
+            again.owner().revision(LocalOption::InputTransform),
+            restarted.owner().revision(LocalOption::InputTransform)
+        );
+        assert_eq!(again.settings.input_transform, expected);
         assert!(
             restarted
                 .settings
@@ -570,28 +574,6 @@ mod tests {
                 .saved_custom
                 .is_none()
         );
-    }
-    #[test]
-    fn received_cleanup_is_local_never_by_default_and_survives_restart() {
-        use crate::api::ReceivedFilesCleanup as C;
-        let home = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::load_from(home.path()).unwrap();
-        assert_eq!(config.settings.received_files_cleanup, C::Never);
-        let owner = config.owner().clone();
-        config
-            .update_local(&serde_json::json!({"received_files_cleanup":C::Days7}), |settings| {
-                settings.received_files_cleanup = C::Days7
-            })
-            .unwrap();
-        assert_eq!(config.owner(), &owner);
-        assert_eq!(
-            AgentConfig::load_from(home.path())
-                .unwrap()
-                .settings
-                .received_files_cleanup,
-            C::Days7
-        );
-        assert_eq!(stored(home.path())["local"]["received_files_cleanup"], "days7");
     }
     fn stored(dir: &Path) -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(dir.join(SETTINGS_FILE)).unwrap()).unwrap()
@@ -621,29 +603,12 @@ mod tests {
                         && issue.kind == SettingsIssueKind::UnknownKey)
             );
             assert_eq!(std::fs::read(loaded.settings_path()).unwrap(), original);
-            loaded.update(|settings| settings.confirm_quit = false).unwrap();
+            loaded.update(|settings| settings.show_status_icon = false).unwrap();
             assert_eq!(stored(dir.path())["local"]["layout_projection_enabled"], value);
-            assert!(!AgentConfig::load_from(dir.path()).unwrap().settings.confirm_quit);
+            assert!(!AgentConfig::load_from(dir.path()).unwrap().settings.show_status_icon);
         }
     }
-    #[test]
-    fn consent_is_an_atomic_policy_record_not_default_following_preferences() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        config
-            .update(|s| {
-                s.reports = s
-                    .reports
-                    .change(0, oink_telemetry::Choice::Granted, oink_telemetry::POLICY_VERSION)
-                    .unwrap()
-            })
-            .unwrap();
-        assert!(AgentConfig::load_from(dir.path()).unwrap().settings.reports.granted());
-        assert_eq!(
-            stored(dir.path())["local"]["reports"]["policy_version"],
-            oink_telemetry::POLICY_VERSION
-        );
-    }
+
     #[test]
     fn tagged_local_profile_remains_a_complete_typed_value() {
         let dir = tempfile::tempdir().unwrap();
@@ -676,7 +641,9 @@ mod tests {
             let revision = config.owner().revision(option).unwrap();
             config.edit_owner(option, revision, quality.number().write()).unwrap();
             assert!(config.edit_owner(option, revision, 99_u32.write()).is_err());
-            config.update(|settings| settings.onboarding_done = true).unwrap();
+            config
+                .update(|settings| settings.launch_at_login_configured = true)
+                .unwrap();
             config = AgentConfig::load_from(dir.path()).unwrap();
             assert_eq!(config.settings.audio.quality, quality);
             assert_eq!(config.owner().value(option), Some(quality.number().write()));
@@ -699,7 +666,7 @@ mod tests {
         assert!(!config.settings_path().exists());
         for enabled in [true, false] {
             config.update(|s| s.audio.forwarding_enabled = enabled).unwrap();
-            config.update(|s| s.onboarding_done = true).unwrap();
+            config.update(|s| s.launch_at_login_configured = true).unwrap();
             config = AgentConfig::load_from(dir.path()).unwrap();
             assert_eq!(config.settings.audio.forwarding_enabled, enabled);
             assert_eq!(
@@ -944,84 +911,14 @@ mod tests {
     }
 
     #[test]
-    fn old_clipboard_format_keys_do_not_disable_formats_or_other_preferences() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        config.save().unwrap();
-        let mut raw = stored(dir.path());
-        raw["local"]["clipboard"] = serde_json::json!({
-            "text":false,"rich_text":false,"images":false,"files":false,"custom":false,
-            "receive":false,"send":true,"remove_ds_store":false
-        });
-        std::fs::write(config.settings_path(), serde_json::to_vec(&raw).unwrap()).unwrap();
-        let mut loaded = AgentConfig::load_from(dir.path()).unwrap();
-        let local = loaded.settings.clipboard.unwrap();
-        assert!(!local.receive);
-        assert!(local.send);
-        assert!(!local.remove_ds_store);
-        let wire = serde_json::to_value(crate::api::ClipboardSettings::from(local)).unwrap();
-        let typed_local = serde_json::to_value(local).unwrap();
-        for key in ["text", "rich_text", "images", "files", "custom"] {
-            assert_eq!(wire[key], true);
-            assert!(typed_local.get(key).is_none());
-            assert!(
-                loaded
-                    .settings_issues
-                    .iter()
-                    .any(|issue| issue.path == format!("settings.clipboard.{key}")
-                        && issue.kind == SettingsIssueKind::UnknownKey)
-            );
-        }
-        loaded.update(|s| s.confirm_quit = false).unwrap();
-        let reloaded = AgentConfig::load_from(dir.path()).unwrap();
-        assert_eq!(reloaded.settings.clipboard, Some(local));
-        assert!(!reloaded.settings.confirm_quit);
-        assert_eq!(stored(dir.path())["schema"], 1);
-    }
-
-    #[test]
-    fn ds_store_filter_defaults_on_and_persists_only_locally() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        assert!(config.settings.clipboard.unwrap().remove_ds_store);
-        for enabled in [false, true] {
-            config
-                .update_local(
-                    &serde_json::json!({"clipboard":{"remove_ds_store":enabled}}),
-                    |settings| {
-                        settings.clipboard.as_mut().unwrap().remove_ds_store = enabled;
-                    },
-                )
-                .unwrap();
-            let reloaded = AgentConfig::load_from(dir.path()).unwrap();
-            assert_eq!(reloaded.settings.clipboard.unwrap().remove_ds_store, enabled);
-            assert_eq!(stored(dir.path())["local"]["clipboard"]["remove_ds_store"], enabled);
-            let mut raw = stored(dir.path());
-            raw.as_object_mut().unwrap().remove("local");
-            assert!(!raw.to_string().contains("remove_ds_store"));
-        }
-    }
-
-    #[test]
     fn unrelated_save_does_not_pin_current_local_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        config.update(|s| s.onboarding_done = true).unwrap();
-        assert_eq!(stored(dir.path())["local"], serde_json::json!({"onboarding_done":true}));
-    }
-    #[test]
-    fn paste_as_file_defaults_on_and_is_only_local() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        assert!(config.settings.paste_as_file);
-        let owner = config.owner.encode().unwrap();
-        config
-            .update_local(&serde_json::json!({"paste_as_file":false}), |s| s.paste_as_file = false)
-            .unwrap();
-        let reloaded = AgentConfig::load_from(dir.path()).unwrap();
-        assert!(!reloaded.settings.paste_as_file);
-        assert_eq!(stored(dir.path())["local"]["paste_as_file"], false);
-        assert_eq!(reloaded.owner.encode().unwrap(), owner);
+        config.update(|s| s.launch_at_login_configured = true).unwrap();
+        assert_eq!(
+            stored(dir.path())["local"],
+            serde_json::json!({"launch_at_login_configured":true})
+        );
     }
     #[test]
     fn login_confirmation_survives_restart_without_persisting_system_state() {
@@ -1067,13 +964,13 @@ mod tests {
             .unwrap();
         let changed_default = Settings {
             show_status_icon: false,
-            confirm_quit: false,
+            launch_at_login_configured: true,
             ..Default::default()
         };
         let resolved: Settings =
             read::Reader::default().object(stored(dir.path())["local"].clone(), changed_default, "settings");
         assert!(resolved.show_status_icon);
-        assert!(!resolved.confirm_quit);
+        assert!(resolved.launch_at_login_configured);
     }
     #[test]
     fn local_patch_retains_existing_explicit_values_and_rolls_back_failed_save() {
@@ -1085,21 +982,22 @@ mod tests {
             })
             .unwrap();
         config
-            .update_local(&serde_json::json!({"confirm_quit":true}), |_| {})
+            .update_local(&serde_json::json!({"launch_at_login_configured":false}), |_| {})
             .unwrap();
         assert_eq!(
             stored(dir.path())["local"],
-            serde_json::json!({"show_status_icon":false,"confirm_quit":true})
+            serde_json::json!({"show_status_icon":false,"launch_at_login_configured":false})
         );
         let old = config.envelope.clone();
         std::fs::remove_file(config.settings_path()).unwrap();
         std::fs::create_dir(config.settings_path()).unwrap();
         assert!(
             config
-                .update_local(&serde_json::json!({"confirm_quit":false}), |s| s.confirm_quit = false)
+                .update_local(&serde_json::json!({"show_status_icon":true}), |s| s.show_status_icon =
+                    true)
                 .is_err()
         );
-        assert!(config.settings.confirm_quit);
+        assert!(!config.settings.show_status_icon);
         assert_eq!(config.envelope, old);
     }
     #[test]
@@ -1108,14 +1006,6 @@ mod tests {
         let mut config = AgentConfig::load_from(dir.path()).unwrap();
         assert!(!config.settings_path().exists());
         let s = &config.settings;
-        assert!(s.diagnostics_enabled);
-        assert!(!s.reports.granted());
-        assert!(s.clipboard_enabled);
-        assert!(
-            s.clipboard
-                .as_ref()
-                .is_some_and(|s| s.receive && s.send && s.remove_ds_store)
-        );
         let hotkeys = s.hotkeys.as_ref().unwrap();
         assert_eq!(hotkeys, &crate::agent_api::default_hotkeys());
         assert!(hotkeys.iter().all(|h| {
@@ -1139,7 +1029,6 @@ mod tests {
         );
         assert_eq!(s.screen_preferences.device_gain, 1.0);
         assert_eq!(s.routing.event_frequency, s.event_frequency);
-        assert_eq!(s.routing.cursor_trail_duration_ms, s.cursor_trail_duration_ms);
         assert_eq!(s.log_max_mb.bytes(), 1_024_000_000);
         assert_eq!(s.theme_accent.light.as_str(), "#FF6B8E");
         assert_eq!(s.theme_accent.dark.as_str(), "#FF6B8E");
@@ -1151,7 +1040,6 @@ mod tests {
         assert!(raw["local"]["audio"].get("forwarding_enabled").is_none());
         assert!(raw["local"]["routing"].get("mouse_mode").is_none());
         assert!(raw["local"]["routing"].get("event_frequency").is_none());
-        assert!(raw["local"]["routing"].get("cursor_trail_duration_ms").is_none());
         assert!(raw["local"].get("gestures_enabled").is_none());
         assert!(raw["local"].get("device_name").is_none());
         let reloaded = AgentConfig::load_from(dir.path()).unwrap();
@@ -1173,7 +1061,9 @@ mod tests {
         assert_eq!(reloaded.settings.theme_accent.light.as_str(), "#2E7BFF");
         assert_eq!(reloaded.settings.theme_accent.dark.as_str(), "#123456");
         reloaded
-            .update_local(&serde_json::json!({"confirm_quit":false}), |s| s.confirm_quit = false)
+            .update_local(&serde_json::json!({"show_status_icon":false}), |s| {
+                s.show_status_icon = false
+            })
             .unwrap();
         assert_eq!(stored(dir.path())["local"]["theme_accent"], pair);
     }
@@ -1195,7 +1085,6 @@ mod tests {
         let original = serde_json::to_vec(&raw).unwrap();
         std::fs::write(config.settings_path(), &original).unwrap();
         let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        assert!(config.settings.diagnostics_enabled);
         assert_eq!(std::fs::read(config.settings_path()).unwrap(), original);
         config
             .update(|s| {
@@ -1228,11 +1117,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = AgentConfig::load_from(dir.path()).unwrap();
         config.save().unwrap();
-        let option = LocalOption::ClipboardEnabled;
+        let option = LocalOption::ScreenShared;
         let revision = config.owner().revision(option).unwrap();
         let result = config.edit_owner(option, revision, RawValue::Bool(false)).unwrap();
         assert_eq!(result.revision().unwrap(), revision + 1);
-        assert!(!config.settings.clipboard_enabled);
+        assert!(!config.settings.screen_shared);
         assert_eq!(
             config.edit_owner(option, revision, RawValue::Bool(true)),
             Err(ControlFailure::StaleRevision)
@@ -1400,26 +1289,27 @@ mod tests {
         assert_eq!(config.owner(), &before);
     }
     #[test]
-    fn open_window_hotkey_default_and_explicit_choices_survive_restart() {
+    fn pointer_escape_hotkey_default_and_explicit_choices_survive_restart() {
         use crate::api::HotkeyAction;
         let dir = tempfile::tempdir().unwrap();
         let mut config = AgentConfig::load_from(dir.path()).unwrap();
         config
-            .update_local(&serde_json::json!({"confirm_quit":false}), |s| s.confirm_quit = false)
+            .update_local(&serde_json::json!({"show_status_icon":false}), |s| {
+                s.show_status_icon = false
+            })
             .unwrap();
         assert!(stored(dir.path())["local"].get("hotkeys").is_none());
         let mut loaded = AgentConfig::load_from(dir.path()).unwrap();
         let mut keys = crate::hotkeys::configured(loaded.settings.hotkeys.clone());
         assert!(
-            !keys
-                .iter()
-                .find(|h| h.action == HotkeyAction::OpenWindow)
+            keys.iter()
+                .find(|h| h.action == HotkeyAction::LockEscape)
                 .unwrap()
                 .enabled
         );
         for enabled in [true, false] {
             keys.iter_mut()
-                .find(|h| h.action == HotkeyAction::OpenWindow)
+                .find(|h| h.action == HotkeyAction::LockEscape)
                 .unwrap()
                 .enabled = enabled;
             loaded
@@ -1491,10 +1381,12 @@ mod tests {
         assert!(
             projected
                 .iter()
-                .any(|h| h.action == crate::api::HotkeyAction::ToggleMicrophoneMute && !h.enabled)
+                .any(|h| h.action == crate::api::HotkeyAction::LockEscape && h.enabled)
         );
         loaded
-            .update_local(&serde_json::json!({"confirm_quit":false}), |s| s.confirm_quit = false)
+            .update_local(&serde_json::json!({"show_status_icon":false}), |s| {
+                s.show_status_icon = false
+            })
             .unwrap();
         assert_eq!(stored(dir.path())["local"]["hotkeys"], serde_json::json!(&keys));
         assert_eq!(AgentConfig::load_from(dir.path()).unwrap().settings.hotkeys, Some(keys));
@@ -1508,9 +1400,16 @@ mod display_policy_defaults_tests {
     use oink_protocol::v1::{RawValue, dto::LocalOption};
 
     #[test]
-    fn arrangement_defaults_on_but_explicit_off_is_preserved_without_migration() {
-        assert!(Settings::default().sync_system_arrangement);
+    fn fresh_arrangement_is_off_and_legacy_owner_values_remain_wire_compatible() {
         let dir = tempfile::tempdir().unwrap();
+        let fresh = AgentConfig::load_from(dir.path()).unwrap();
+        assert!(!fresh.settings.sync_system_arrangement);
+        assert_eq!(
+            fresh.owner().value(LocalOption::SyncSystemArrangement),
+            Some(RawValue::Bool(false))
+        );
+        // Preserve the v1 historical interpretation for older peer records without
+        // this field. The fork does not negotiate the native arrangement capability.
         for explicit in [None, Some(false), Some(true)] {
             let defaults = Settings::default();
             let values = projection::values(&defaults).into_iter().filter(|(option, _)| {

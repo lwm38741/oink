@@ -7,22 +7,19 @@ use oink_agent::{
     host::AgentHost,
     node::{Node, NodeOptions},
 };
-use oink_clipboard::{ClipData, Sensitivity};
-use oink_test_support::clipboard::FakeClipboard;
 use oink_test_support::input::FakeInput;
 use std::io::{BufRead, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-fn options(path: std::path::PathBuf, name: &str, clip: Arc<FakeClipboard>) -> NodeOptions {
+fn options(path: std::path::PathBuf, name: &str) -> NodeOptions {
     NodeOptions {
         net: oink_test_support::network_config(path, name, 0),
         input: Arc::new(FakeInput::new()),
         displays: vec![],
         display_backend: None,
-        clipboard: Some(clip),
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        cursor_trail: false,
+        native_surfaces: false,
     }
 }
 // The parent captures these flushed breadcrumbs and prints them only on failure.
@@ -40,14 +37,11 @@ fn phase(label: &str) {
 fn term_child() {
     let _scenario = common::watchdog::Scenario::new(module_path!(), "term_child");
     let case = std::env::var("OINK_NETWORK_EXIT_CASE")
-        .expect("term_child must be launched by term_stays_bounded_idle_connecting_connected_and_bulk");
+        .expect("term_child must be launched by term_stays_bounded_idle_connecting_connected");
     phase("create tempdir");
     let dir = tempfile::tempdir().unwrap();
-    let source = Arc::new(FakeClipboard::default());
-    let target = Arc::new(FakeClipboard::default());
     phase("start host");
-    let host =
-        AgentHost::start_with_fake_platform(options(dir.path().join("host"), "host", source.clone()), false).unwrap();
+    let host = AgentHost::start_with_fake_platform(options(dir.path().join("host"), "host"), false).unwrap();
     phase("host started");
     let peer = if matches!(case.as_str(), "idle" | "connecting") {
         None
@@ -60,11 +54,7 @@ fn term_child() {
             .unwrap();
         phase("start peer");
         let node = rt
-            .block_on(Node::start_with_fake_platform(options(
-                dir.path().join("peer"),
-                "peer",
-                target.clone(),
-            )))
+            .block_on(Node::start_with_fake_platform(options(dir.path().join("peer"), "peer")))
             .unwrap();
         phase("pair peers");
         host.block_on(common::pair(host.node(), &node));
@@ -112,35 +102,6 @@ fn term_child() {
             phase("QUIC Initial received");
             socket
         }));
-    } else if case == "bulk" {
-        phase("await bulk transfer");
-        host.block_on(async {
-            // First establish completed payload delivery with a stable offer.
-            // Replacing every offer while waiting for that completion cancels
-            // its fetch and measures supersession, not shutdown during traffic.
-            source.copy(vec![ClipData::Png(vec![7; 2 * 1024 * 1024])], Sensitivity::Normal);
-            common::until("first complete Low clipboard payload", || !target.items().is_empty()).await;
-            tokio::spawn(async move {
-                for n in 0..1000u32 {
-                    let mut image = vec![7; 2 * 1024 * 1024];
-                    image[..4].copy_from_slice(&n.to_le_bytes());
-                    source.copy(vec![ClipData::Png(image)], Sensitivity::Normal);
-                    // Clipboard waits 300 ms for a stable native offer. Keep
-                    // each offer long enough to initiate an actual Low fetch.
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-            });
-            let receiver = &peer.as_ref().unwrap().1;
-            common::until("Low payload is in flight at TERM", || {
-                // The clipboard receiver initiates the fetch. Source-side
-                // outgoing operations used to be diagnostics replication and
-                // were never evidence that this clipboard payload was active.
-                receiver
-                    .low_status(host.node().id())
-                    .is_some_and(|status| status.active_connections > 0)
-            })
-            .await;
-        });
     } else {
         assert!(matches!(case.as_str(), "idle" | "connected"));
     }
@@ -168,11 +129,10 @@ fn term_child() {
 }
 
 #[test]
-#[ignore = "slow: repeated process exit qualification including bulk clipboard pressure"]
-fn term_stays_bounded_idle_connecting_connected_and_bulk() {
-    let _scenario =
-        common::watchdog::Scenario::new(module_path!(), "term_stays_bounded_idle_connecting_connected_and_bulk");
-    for case in ["idle", "connecting", "connected", "bulk"] {
+#[ignore = "slow: repeated process exit qualification"]
+fn term_stays_bounded_idle_connecting_connected() {
+    let _scenario = common::watchdog::Scenario::new(module_path!(), "term_stays_bounded_idle_connecting_connected");
+    for case in ["idle", "connecting", "connected"] {
         for run in 0..5 {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["term_child", "--exact", "--ignored", "--nocapture"])

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editTransform, readKeyboardMapping } from './model';
+import { editTransform, editWheelDirection, readKeyboardMapping } from './model';
 import { DEFAULT_PREFS } from './prefs';
 import type { InputTransform } from '../api/types';
 describe('target-specific key mapping edits',()=>{
@@ -18,6 +18,16 @@ describe('target-specific key mapping edits',()=>{
 });
 
 describe('source mouse wheel direction',()=>{
+  it('does not reserialize either keyboard or drop independent overrides during wheel-only edits',()=>{
+    const keyboard={preset:'custom' as const,table:[{from:0x700e7,to:0},{from:0x700e0,to:0x700e3}]};
+    const current={macos:{reverse_wheel:true,keyboard},windows:{reverse_wheel:true,keyboard},overrides:[{target:'peer',reverse_wheel:true,keyboard}]};
+    const result=editWheelDirection(current,false);
+    expect(result.windows.keyboard).toBe(keyboard);
+    expect(result.macos.keyboard).toBe(keyboard);
+    expect(result.overrides[0].keyboard).toBe(keyboard);
+    expect(result.overrides[0].reverse_wheel).toBeNull();
+    expect(current.overrides[0].reverse_wheel).toBe(true);
+  });
   it.each(['mac','win'] as const)('uses one local switch for every target from %s',platform=>{
     const keyboard={preset:'none' as const,table:[]};
     const current:InputTransform={macos:{reverse_wheel:false,keyboard},windows:{reverse_wheel:false,keyboard},overrides:[{target:'same-os',reverse_wheel:false,keyboard},{target:'other-os',reverse_wheel:true,keyboard:null}]};
@@ -83,7 +93,7 @@ describe('custom mapping independent of active preset',()=>{
     const keyboard={preset:'custom' as const,table:[hidden]};
     const override={target:'peer',reverse_wheel:null,keyboard};
     const current:InputTransform={macos:{reverse_wheel:true,keyboard},windows:{reverse_wheel:false,keyboard},overrides:[override]};
-    const prefs={...DEFAULT_PREFS,keyPreset:'custom' as const,keyCustomTouched:{mac:true,win:false}};
+    const prefs={...DEFAULT_PREFS,keyPreset:'custom' as const,keyCustomTouched:{mac:true,win:false},keyCustom:{...DEFAULT_PREFS.keyCustom,mac:readKeyboardMapping(keyboard,'mac').map}};
     const custom=editTransform(current,'mac',prefs);
     const preset=editTransform(custom,'mac',{...prefs,keyPreset:'mac'});
     expect(preset.windows.keyboard.table).not.toContainEqual(hidden);
@@ -123,5 +133,35 @@ describe('custom mapping independent of active preset',()=>{
     expect(decoded.map.capsLong).toBe('none');
     expect(decoded.allowFnMapping).toBe(false);
     expect(decoded.capsSplit).toBe(false);
+  });
+});
+
+describe('Mac to Windows HID table', () => {
+  const keyboard = { preset: 'custom' as const, table: [{from:0x700e7,to:0x700e7}] };
+  const current = {macos:{reverse_wheel:true,keyboard},windows:{reverse_wheel:false,keyboard},overrides:[]};
+  it('replaces stale right Command, keeps sides and round-trips both Delete usages', () => {
+    const result = editTransform(current,'mac',DEFAULT_PREFS).windows.keyboard;
+    for (const [from,to] of [[227,224],[231,228],[226,227],[230,231],[224,226],[228,230],[42,42],[76,76]]) {
+      expect(result.table.filter(m=>m.from===0x70000+from)).toEqual([{from:0x70000+from,to:0x70000+to}]);
+    }
+    expect(readKeyboardMapping(result,'mac').map.keys).toEqual(DEFAULT_PREFS.keyCustom.mac.keys);
+  });
+  it('keeps explicit right mappings on unrelated edits, and mirrors Shift when changed', () => {
+    const keyboard = {preset:'custom' as const,table:[{from:0x700e4,to:0},{from:0x700e3,to:0x700e0}]};
+    const map=readKeyboardMapping(keyboard,'mac').map;
+    map.keys.shift='win';
+    const edited=editTransform({...current,windows:{keyboard,reverse_wheel:false}},'mac',{...DEFAULT_PREFS,keyCustom:{...DEFAULT_PREFS.keyCustom,mac:map}});
+    const table=edited.windows.keyboard.table;
+    expect(table).toContainEqual({from:0x700e4,to:0});
+    expect(table).toContainEqual({from:0x700e5,to:0x700e7});
+    expect(table).toContainEqual({from:0x700e7,to:0x700e4});
+    expect(new Set(table.map(k=>k.from)).size).toBe(table.length);
+  });
+  it('swaps both deletion keys on the wire without touching the other direction', () => {
+    const mac={keys:{...DEFAULT_PREFS.keyCustom.mac.keys,backspace:'delete',delete:'backspace'}};
+    const edited=editTransform(current,'mac',{...DEFAULT_PREFS,keyCustom:{...DEFAULT_PREFS.keyCustom,mac}});
+    expect(edited.macos).toBe(current.macos);
+    expect(edited.windows.keyboard.table).toContainEqual({from:0x7002a,to:0x7004c});
+    expect(edited.windows.keyboard.table).toContainEqual({from:0x7004c,to:0x7002a});
   });
 });

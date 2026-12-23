@@ -124,12 +124,7 @@ pub enum ConfigChange {
     LocalDisplays,
     PairingEvent(Box<api::PairingEvent>),
     BlockedDevices,
-    PowerState {
-        group: GroupId,
-        boot: Boot,
-        received: std::time::Instant,
-        value: dto::ControlPowerState,
-    },
+
     DeviceControl {
         peer: DeviceId,
         message: v1::Message,
@@ -232,9 +227,6 @@ impl ConfigModule {
     pub fn local_facts(&self) -> Arc<dto::DeviceFacts> {
         self.shared.local_facts.load()
     }
-    pub(crate) fn source_grants(&self) -> Option<oink_clipboard::content::grants::SourceGrants> {
-        self.shared.source_grants.clone()
-    }
     pub fn applied(&self) -> Arc<AppliedState> {
         self.shared.applied.load()
     }
@@ -308,16 +300,6 @@ impl ConfigModule {
     ) -> ApiResult<u64> {
         self.call(move |owner| owner.publish_owner(preferences, pause))
     }
-    pub fn publish_local_clipboard(
-        &self,
-        mode: Option<dto::SharingMode>,
-        fault: Option<dto::ResourceFault>,
-    ) -> ApiResult<u64> {
-        self.call(move |owner| {
-            owner.local.clipboard(mode, fault).map_err(runtime::internal)?;
-            owner.publish_facts()
-        })
-    }
     pub fn publish_local_microphone(
         &self,
         observation: dto::MicrophoneObservation,
@@ -352,30 +334,7 @@ impl ConfigModule {
     ) -> ApiResult<u64> {
         self.call(move |owner| owner.publish_input(mouse, keyboard, faults, options, game, accessibility_granted))
     }
-    pub(crate) fn publish_native_arrangement(&self, token: String) -> ApiResult<u64> {
-        self.call(move |owner| owner.publish_native_arrangement(token))
-    }
-    pub(crate) fn fence_arrangement_result(
-        &self,
-        mut result: dto::LayoutArrangementResult,
-    ) -> ApiResult<dto::LayoutArrangementResult> {
-        use oink_protocol::v1::schema::WireValue;
-        let shared = self.shared.clone();
-        self.call(move |owner| {
-            // Local projection (including a new RTT) can advance Facts without
-            // broadcasting. Fence the sequence actually queued for peers, in
-            // the same actor turn, before a completed owner receipt is sent.
-            let sequence = owner.publish_facts()?;
-            let version = shared.applied.load().version.clone();
-            result
-                .edit(|raw| {
-                    raw.insert(7, version.write());
-                    raw.insert(8, sequence.write());
-                })
-                .map_err(runtime::internal)?;
-            Ok(result)
-        })
-    }
+
     #[cfg(windows)]
     pub(crate) fn require_console_displays(&self) -> ApiResult<()> {
         self.call(|owner| {
@@ -459,13 +418,7 @@ impl ConfigModule {
     ) -> ApiResult<api::PairReply<api::Accepted>> {
         self.call(move |owner| owner.query_address(client, operation, generation, ip, port))
     }
-    pub(crate) fn observe_display_layout_dependency(
-        &self,
-        group: GroupId,
-        version: dto::ConfigVersion,
-    ) -> ApiResult<()> {
-        self.call(move |owner| owner.observe_display_layout_dependency(group, version))
-    }
+
     #[cfg(test)]
     pub(crate) fn hold_incoming_config_states(&self, hold: bool) {
         self.call(move |owner| owner.hold_incoming_config_states(hold)).unwrap();
@@ -534,27 +487,6 @@ impl ConfigModule {
     }
     pub fn diagnostic_excerpt(&self) -> serde_json::Value {
         self.shared.diagnostic.load().as_ref().clone()
-    }
-    pub(crate) fn diagnostic_layout(
-        &self,
-        anon: &crate::diagnostics::Anonymizer,
-    ) -> Option<crate::diagnostics::layout::CompleteLayout> {
-        self.shared
-            .diagnostic_layout
-            .load()
-            .as_ref()
-            .as_ref()
-            .and_then(|inputs| inputs.project(anon).ok())
-    }
-    pub(crate) fn observe_layout(&self, recorder: &crate::diagnostics::Recorder) -> ApiResult<()> {
-        let sink = crate::diagnostics::layout::Sink::new(recorder);
-        self.call(move |owner| owner.observe_layout(sink))
-    }
-    pub(crate) fn router_compiled(&self, compiled: crate::diagnostics::layout::RouterCompilation) {
-        self.send(move |owner| owner.router_compiled(compiled));
-    }
-    pub(crate) fn flush_layout_diagnostics(&self) {
-        let _ = self.call(|owner| owner.flush_layout_diagnostics());
     }
 }
 

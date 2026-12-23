@@ -1,5 +1,4 @@
 //! Foreground permission stays with the actual user-input recipient.
-use oink_agent::api::{Hotkey, HotkeyAction};
 use std::{
     cell::{Cell, RefCell},
     path::Path,
@@ -9,19 +8,15 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
-        UI::{
-            Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
-            WindowsAndMessaging::{
-                AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GetWindowThreadProcessId,
-                RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_HOTKEY, WNDCLASSW,
-            },
+        UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GetWindowThreadProcessId,
+            RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
         },
     },
     core::HSTRING,
 };
 
 const OPEN: u32 = oink_agent::backend::foreground::OPEN_MESSAGE;
-const HOTKEY: i32 = 71;
 thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
     static OWNER: RefCell<Option<(HWND, Option<AppHandle>)>> = const { RefCell::new(None) };
@@ -111,32 +106,6 @@ pub fn handoff(path: &Path) -> windows::core::Result<()> {
     }
 }
 
-pub fn configure(app: &AppHandle, hotkeys: &[Hotkey]) {
-    let chord = hotkeys
-        .iter()
-        .find(|h| h.action == HotkeyAction::OpenWindow && h.enabled)
-        .and_then(|h| crate::windows_hotkey::chord(&h.keys));
-    crate::app::on_main(app, move |_| {
-        OWNER.with(|owner| {
-            if let Some((hwnd, _)) = owner.borrow().as_ref() {
-                // Registration and delivery belong to the UI event-loop thread.
-                // The LL hook supplies no activation right; only real WM_HOTKEY
-                // delivery does. Never post a synthetic WM_HOTKEY ourselves.
-                // SAFETY: the live HWND belongs to this UI event-loop thread.
-                unsafe {
-                    let _ = UnregisterHotKey(Some(*hwnd), HOTKEY);
-                    if let Some((mods, key)) = chord
-                        && let Err(error) =
-                            RegisterHotKey(Some(*hwnd), HOTKEY, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, key)
-                    {
-                        tracing::warn!(%error, "could not register open-window hotkey");
-                    }
-                }
-            }
-        });
-    });
-}
-
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if message == windows::Win32::UI::WindowsAndMessaging::WM_WTSSESSION_CHANGE {
         use tauri::Manager;
@@ -146,7 +115,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             app.state::<crate::app::Backend>().startup.session_activated();
         }
     }
-    if message == OPEN || (message == WM_HOTKEY && wp.0 == HOTKEY as usize) {
+    if message == OPEN {
         let app = OWNER.with(|owner| owner.borrow().as_ref().and_then(|(_, app)| app.clone()));
         if let Some(app) = app {
             crate::app::show_main(&app);

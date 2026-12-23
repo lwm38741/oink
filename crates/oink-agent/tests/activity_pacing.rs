@@ -29,10 +29,9 @@ async fn start(path: &Path, name: &str, port: u16) -> (Node, FakeInput) {
         input: Arc::new(input.clone()),
         displays: vec![],
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        cursor_trail: false,
+        native_surfaces: false,
     })
     .await
     .unwrap();

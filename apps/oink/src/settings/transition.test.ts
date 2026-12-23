@@ -38,23 +38,20 @@ const timing = (transition: string, property: string) =>
   transition.split(/,(?![^(]*\))/).map(s => s.trim()).find(s => s.startsWith(`${property} `))?.slice(property.length + 1);
 
 describe('settings page transition', () => {
-  it('paints its own surface on one layer above the arrangement', () => {
+  it('paints its own scrollable surface', () => {
     const page = rule('.setp');
     expect(page.background).toBe('var(--ok-surface)');
     expect(page.position).toBe('relative');
     expect(Number(page['z-index'])).toBeGreaterThan(0);
-    // The canvas tools' z-index must not escape above the page.
-    expect(rule('.disp').isolation).toBe('isolate');
+    expect(page.overflow).toBe('hidden auto');
   });
 
-  it('leaves the arrangement static so only the page animates', () => {
-    for (const selector of ['.disp', '.disp[data-hidden]']) {
-      const r = rule(selector);
-      expect(r.opacity, selector).toBeUndefined();
-      expect(timing(r.transition, 'opacity'), selector).toBeUndefined();
-    }
-    // The arrangement stays visible under the page until the entry has finished.
-    expect(timing(rule('.disp[data-hidden]').transition, 'visibility')).toBe(`0s linear ${timing(rule('.setp[data-open]').transition, 'opacity')!.split(' ')[0]}`);
+  it('leaves the whole main area available for devices and pairing', () => {
+    const app = rules(readFileSync(new URL('../app.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g,''));
+    expect(app.get('.oink-app[data-home] .win__side[data-open]')?.width).toBe('100%');
+    expect(app.get('.oink-app[data-home] .win__side-inner')?.width).toBe('100%');
+    expect(css.has('.disp')).toBe(false);
+    expect(app.has('.canvas-tools')).toBe(false);
   });
 
   it('moves the rows on the same timing as the page fade, in both directions', () => {

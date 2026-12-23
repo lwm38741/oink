@@ -2,7 +2,7 @@ import { ApiFailure } from '../api/transport';
 import type { DeviceControlReply, DeviceControlResult } from '../api/cards';
 
 export type ControlAction =
-  | { kind:'card'; resource:'mouse'|'keyboard'|'clipboard'|'screen'|'game'|'pause'; desired:string|boolean|number }
+  | { kind:'card'; resource:'mouse'|'keyboard'|'screen'|'game'|'pause'; desired:string|boolean|number }
   | { kind:'speaker'; mode:'unused'|'forwarding'|'exit' }
   | { kind:'microphone'; mode:'source'|'receiver'|'muted' }
   | ({ volume:number; muted:boolean; deferPersistence?:boolean; final?:boolean } & ({kind:'speakerVolume'; output:boolean}|{kind:'microphoneVolume'}));

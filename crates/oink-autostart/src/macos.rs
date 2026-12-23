@@ -12,7 +12,7 @@ use crate::{LaunchAtLoginProblem, LaunchAtLoginState, LaunchAtLoginStatus};
 /// 当前进程是不是从一个 `.app` 运行。`SMAppService.mainApp` 指的是「主程序包」，裸可执行文件
 /// （`cargo run`、`tauri build --no-bundle`、命令行工具）没有可登记的东西。
 fn bundle_problem_for(path: &str, identifier: Option<&str>) -> Option<LaunchAtLoginProblem> {
-    if !path.ends_with(".app") || identifier != Some("com.hachiwii.oink") {
+    if !path.ends_with(".app") || identifier != Some("io.github.lwm38741.kvmlite") {
         return Some(LaunchAtLoginProblem::MainAppRequired);
     }
     if path.contains("/AppTranslocation/") {
@@ -132,11 +132,14 @@ mod tests {
     }
     #[test]
     fn only_the_main_installed_bundle_can_register() {
-        assert!(bundle_problem_for("/Applications/Oink.app", Some("com.hachiwii.oink")).is_none());
+        assert!(bundle_problem_for("/Applications/Oink.app", Some("io.github.lwm38741.kvmlite")).is_none());
         for (path, id) in [
             ("/test/bin", None),
-            ("/Applications/Oink.app", Some("com.hachiwii.oink.ui")),
-            ("/private/AppTranslocation/random/Oink.app", Some("com.hachiwii.oink")),
+            ("/Applications/Oink.app", Some("io.github.lwm38741.kvmlite.ui")),
+            (
+                "/private/AppTranslocation/random/Oink.app",
+                Some("io.github.lwm38741.kvmlite"),
+            ),
         ] {
             assert!(bundle_problem_for(path, id).is_some());
         }

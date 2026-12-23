@@ -66,32 +66,14 @@ impl Node {
         .await
         .context("bind backend network")?;
         if self.inner.native_surfaces {
-            if let Some(trail) = oink_locator::CursorTrail::platform() {
-                let _ = self.inner.cursor_trail.set(trail);
-            }
-            self.apply_trail_appearance();
-            self.watch_trail_appearance();
+            self.watch_system_appearance();
         }
         // Registration precedes discovery and every possible ready notification.
         // A profile without a component leaves its stream kinds unregistered:
         // the link layer then refuses those streams as Unsupported (protocol v1).
         let input_port = links.register(crate::streams::input::KINDS);
-        let content = components.content.then(|| {
-            (
-                links.register(crate::streams::clipboard::KINDS),
-                links.register(&[oink_protocol::frame::StreamKind::Cache]),
-                links.register(crate::streams::dnd::KINDS),
-            )
-        });
         let audio_port = components.audio.then(|| links.register(crate::streams::audio::KINDS));
-        let companions = components.companions.then(|| {
-            (
-                links.register(crate::streams::projection::KINDS),
-                links.register(crate::streams::wallpaper::KINDS),
-                links.register(&[oink_protocol::frame::StreamKind::LayoutProfilesV3]),
-            )
-        });
-        let diagnostics_port = links.register(crate::streams::diagnostics::KINDS);
+
         self.inner
             .links
             .set(links.clone())
@@ -129,17 +111,9 @@ impl Node {
         #[cfg(windows)]
         let initial_displays = {
             let node = self.clone();
-            tokio::task::spawn_blocking(move || {
-                if components.companions
-                    && !node.remote_desktop()
-                    && let Err(error) = node.apply_windows_startup_layout()
-                {
-                    tracing::warn!(%error,"Windows startup display layout apply failed");
-                }
-                node.current_displays()
-            })
-            .await
-            .context("join Windows startup display layout")??
+            tokio::task::spawn_blocking(move || node.current_displays())
+                .await
+                .context("join Windows startup display layout")??
         };
         let initial_group = group.clone();
         let suppress_displays = self.remote_desktop();
@@ -153,67 +127,12 @@ impl Node {
         .await
         .context("join display initialization")?
         .context("initialize group displays")?;
-        // Preserve the initial list before exposing the started Node to callers,
-        // including a crash before a later profile handoff callback.
-        let node = self.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            // Publish the first native observation before issuing a ready profile
-            // token. Leaving it to the observer lets an unchanged desktop acquire
-            // its first native token between the UI query and commit, spuriously
-            // rejecting the edit as stale. Failed/unsupported reads still leave
-            // rigid editing available; the observer retains its normal retries.
-            if !node.remote_desktop() {
-                let _ = node.observe_native_arrangement("startup");
-            }
-            node.refresh_layout_profiles();
-        })
-        .await;
-        let applied = group.applied();
         let settings = self.settings();
-        let directory = self.log_dir().join("Diagnostics");
-        let recorder = crate::diagnostics::Recorder::start_suspended(
-            directory,
-            self.id(),
-            Some(applied.group),
-            settings.diagnostics_enabled,
-            applied.paused,
-            Some(crate::diagnostics::collection::Context::for_node(self).context("prepare diagnostic context")?),
-        )
-        .context("start diagnostic recorder")?;
-        #[cfg(windows)]
-        if self.inner.native_services {
-            self.inner.reports.set_local_capture(recorder.crash_target());
-        }
-        let mut recovery_guard = crate::diagnostics::StartupRecoveryGuard(Some(recorder.clone()));
-        group
-            .observe_layout(&recorder)
-            .context("observe initial diagnostic layout")?;
-        recorder.install_native_clock();
-        oink_input::native_lifecycle::set_lifecycle(settings.diagnostics_enabled);
-        let trace = crate::diagnostics::input_trace::InputTrace::for_recorder(&recorder);
-        let timing: Arc<dyn oink_foundation::handoff_timing::Observer> = trace.clone();
-        oink_foundation::handoff_timing::set_observer(Arc::downgrade(&timing));
-        let _ = trace.config.set(group.clone());
-        let _ = self.inner.input_trace.set(trace.clone());
-        // A restarted Windows candidate enters health-only admission before
-        // input, clipboard, drag and audio owners can accept any business work.
-        #[cfg(windows)]
-        if self.inner.native_services {
-            // Private fake-platform fixtures must not contact the installed
-            // Windows update service or join its candidate health transaction.
-            crate::update::startup_gate()?;
-        }
-        let inject = crate::threads::inject::start_with_trace(
-            self.inner.input_backend.clone(),
-            Box::new(|_| {}),
-            Some(trace.clone()),
-        )
-        .context("start input injector")?;
+        let inject = crate::threads::inject::start_with_backend(self.inner.input_backend.clone(), Box::new(|_| {}))
+            .context("start input injector")?;
         let (main, receive) = crate::threads::main_channel();
         let _ = self.inner.main_commands.set(main.clone());
-        let trace_wake = main.notifier();
-        trace.set_wake(trace_wake.clone());
-        oink_input::native_lifecycle::set_wake(trace_wake);
+
         let (input, notices) = InputThread::start(
             links.boot(),
             InputSnapshots {
@@ -251,16 +170,6 @@ impl Node {
             !inject_blocked(&self.inner.input_backend.permissions()) && injection != Some(false),
             input_port,
         )];
-        let (clip_port, cache_port, dnd_port) = match content {
-            Some((clip, cache, dnd)) => (Some(clip), Some(cache), Some(dnd)),
-            None => (None, None, None),
-        };
-        if let (Some(backend), Some(clip_port)) = (&self.inner.clipboard_backend, clip_port) {
-            tasks.push(
-                crate::clip::start_link_runtime(self.clone(), clip_port, backend.clone())
-                    .context("start clipboard owner")?,
-            );
-        }
         if let Some(audio_port) = audio_port {
             let (audio, audio_task) =
                 crate::audio::start_link_runtime(self.clone(), audio_port).context("start audio owner")?;
@@ -270,39 +179,12 @@ impl Node {
                 .map_err(|_| anyhow::anyhow!("audio already started"))?;
             tasks.push(audio_task);
         }
-        if let Some(cache_port) = cache_port {
-            tasks.push(crate::cache::start(self.clone(), cache_port));
-        }
-        if let Some((projection_port, wallpaper_port, profiles_port)) = companions {
-            tasks.push(
-                crate::projection::start(self.clone(), projection_port, self.inner.native_surfaces)
-                    .context("start projection owner")?,
-            );
-            tasks.push(
-                crate::wallpaper::start_link_runtime(self.clone(), wallpaper_port).context("start wallpaper owner")?,
-            );
-            tasks.push(crate::layout_profiles::sync::start(self.clone(), profiles_port));
-        }
-        let (diagnostics, diagnostics_task) =
-            crate::diagnostics::collection::start_link_runtime(self.clone(), diagnostics_port, recorder)?;
-        self.inner
-            .diagnostics
-            .set(diagnostics)
-            .map_err(|_| anyhow::anyhow!("diagnostics already started"))?;
-        tasks.push(diagnostics_task);
-        if let Some(dnd_port) = dnd_port {
-            let (dnd, dnd_task) = crate::dnd::start_link_runtime(self.clone(), dnd_port)?;
-            self.inner
-                .dnd
-                .set(dnd)
-                .map_err(|_| anyhow::anyhow!("drag task already started"))?;
-            tasks.push(dnd_task);
-        }
+
         tasks.extend(self.start_prelogin_export());
         lock(&self.inner.tasks).extend(tasks);
         self.start_main_commands(receive)?;
         self.start_observers()?;
-        recovery_guard.0 = None;
+
         *lock(&self.inner.group_unreadable) = None;
         self.emit_group();
         self.emit_layout();
@@ -324,91 +206,33 @@ impl Node {
         self.start_sharing().await.map_err(|error| api::ApiError::Unavailable {
             message: error.to_string(),
         })?;
-        // The host skipped native DnD while the state was unreadable. Reset runs
-        // after the native dispatcher is ready, so finish the same activation here.
-        if self.inner.native_surfaces {
-            let node = self.clone();
-            crate::backend::on_main(move || node.start_platform_dnd());
-        }
         Ok(())
     }
 }
 
 struct Application(std::sync::Weak<Inner>);
 impl crate::config_module::ConfigApplication for Application {
-    fn prepare_profile_join_with_target(
-        &self,
-        intent: &oink_protocol::v1::dto::MergeIntent,
-        target: &oink_protocol::v1::dto::GroupState,
-    ) -> Result<(), String> {
-        let inner = self.0.upgrade().ok_or("backend stopped")?;
-        Node { inner }
-            .prepare_profile_join(intent, target)
-            .map_err(|e| e.message)
-    }
-
-    fn apply_state(&self, state: &crate::config_module::group_store::StoredGroupState) -> Result<(), String> {
-        let inner = self.0.upgrade().ok_or("backend stopped")?;
-        let register = state.layout_register().map_err(|error| error.to_string())?;
-        let value = oink_protocol::v1::layout::register_value(&register).map_err(|error| error.to_string())?;
-        let layout = crate::config_module::layout_wire::from_wire(&value).map_err(|error| error.to_string())?;
-        // Native visibility is a side effect of an accepted global layout.
-        // A platform failure is reported by the owner path and must not make
-        // a valid shared register fail C0 admission.
-        if let Err(error) = (crate::node::Node { inner: inner.clone() }).apply_global_layout_visibility(&layout) {
-            tracing::warn!(%error, "global layout visibility could not be applied locally");
-        }
-
-        if let Some(group) = inner.group.get() {
-            let roster = state.state.roster().map_err(|error| error.to_string())?;
-            let anchor = oink_network::roster::Anchor {
-                group: state.group(),
-                root: roster.root_id().map_err(|error| error.to_string())?.0,
-            };
-            // The configuration owner has already authorized this candidate.
-            // Signed self-removal is applied before the fresh group exists;
-            // close old-group surfaces before exposing that intermediate roster.
-            let roster = oink_network::roster::Roster::verify(roster, anchor).map_err(|error| error.to_string())?;
-            if group.applied().group != state.group() || !roster.contains(inner.me) {}
-        }
+    fn apply_state(&self, _state: &crate::config_module::group_store::StoredGroupState) -> Result<(), String> {
+        let _inner = self.0.upgrade().ok_or("backend stopped")?;
         Ok(())
     }
 }
 
-/// Offer only the capabilities of installed components. Without content, audio,
+/// Offer only the capabilities of installed components. Without audio,
 /// companions or pairing, peers never open those streams or pairing with this
 /// backend; the v1 baseline (including the clipboard decoder) stays offered.
 fn offer_profile(components: super::Components) -> oink_network::negotiation::OfferProfile {
     let mut profile = application_profile();
-    if components.content && components.audio && components.companions && components.pairing {
+    if components.audio && components.companions && components.pairing {
         return profile;
     }
     let mut removed: Vec<&str> = Vec::new();
-    if !components.content {
-        removed.extend(
-            oink_clipboard::negotiation::CAPABILITIES
-                .iter()
-                .filter(|c| !oink_protocol::v1::registry::BASELINE.contains(c)),
-        );
-        profile.formats = oink_network::negotiation::OfferProfile::default().formats;
-    }
     if !components.audio {
         removed.extend(oink_audio::negotiation::CAPABILITIES);
         profile.audio = Vec::new();
     }
     if !components.companions {
-        removed.extend([
-            "oink.wallpaper/1",
-            "oink.layout.projection/1",
-            "oink.layout.preview/1",
-            "oink.layout.profiles/3",
-            "oink.layout.topology/1",
-            "oink.notify/1",
-            "oink.notify.microphone/1",
-            "oink.power/1",
-            // No visible windows on the logon desktop: no trail.
-            "oink.input.trail/1",
-        ]);
+        removed.extend(["oink.notify/1", "oink.notify.microphone/1"]);
     }
     if !components.pairing {
         removed.push("oink.pairing/1");
@@ -422,20 +246,16 @@ fn offer_profile(components: super::Components) -> oink_network::negotiation::Of
 fn application_profile() -> oink_network::negotiation::OfferProfile {
     let mut profile = oink_network::negotiation::OfferProfile::default();
     profile.capabilities.extend(
-        oink_clipboard::negotiation::CAPABILITIES
+        oink_audio::negotiation::CAPABILITIES
             .iter()
             .copied()
-            .chain(oink_audio::negotiation::CAPABILITIES.iter().copied())
             .chain([
                 "oink.input.relative/1",
                 "oink.input.gestures/1",
                 "oink.input.contacts/1",
-                "oink.input.trail/1",
                 "oink.pointer.move/1",
                 "oink.pointer.move-hidden/1",
                 "oink.focus.local-click/1",
-                "oink.auto-unlock/1",
-                "oink.auto-unlock.sync/1",
                 "oink.pointer.lock-escape/1",
                 "oink.pointer.entry-protection/1",
                 "oink.input.edge-trigger/1",
@@ -449,21 +269,11 @@ fn application_profile() -> oink_network::negotiation::OfferProfile {
                 "oink.input.scroll-pixels/1",
                 "oink.notify/1",
                 "oink.notify.microphone/1",
-                "oink.power/1",
-                "oink.wallpaper/1",
-                "oink.layout.projection/1",
-                "oink.layout.profiles/3",
-                "oink.layout.topology/1",
-                "oink.layout.arrangement/1",
-                "oink.layout.preview/1",
-                "oink.diagnostics.collect/1",
-                "oink.diagnostics.layout/1",
             ])
             .map(str::to_owned),
     );
     profile.capabilities.sort();
     profile.capabilities.dedup();
-    profile.formats = oink_clipboard::negotiation::formats();
     profile.audio = oink_audio::negotiation::audio();
     profile
 }

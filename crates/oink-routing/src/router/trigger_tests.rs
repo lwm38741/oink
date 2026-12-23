@@ -157,35 +157,6 @@ fn zones_pay_the_full_gap_at_the_leaving_scale_and_land_at_the_endpoint() {
     }
 }
 #[test]
-fn zone_native_held_drag_uses_the_channel_probe_and_hold_path() {
-    use crate::dnd::DND_SEQ_BIT;
-    use oink_foundation::content::ClipId;
-    for reverse in [false, true] {
-        let (mut r, _) = setup(reverse, true, SpeedMode::Physical);
-        r.set_dnd_available(true);
-        let peer = if reverse { A } else { B };
-        r.test_message(peer, Message::Dnd(crate::dnd::DndMsg::Caps { enabled: true }), 0);
-        r.local_button(MouseButton::Left, true);
-        let pos = r.pointer.clone().unwrap().local;
-        let dx = if reverse { -100. } else { 100. };
-        r.local_motion(dx, 0., Some(pos), 1);
-        assert_eq!(r.dnd_state_name(), "probing");
-        assert!(!r.pointer_in_gap());
-        let id = ClipId {
-            origin: r.me(),
-            seq: DND_SEQ_BIT | 1,
-        };
-        r.on_dnd_event(DndEvent::Detected {
-            id,
-            items: vec![oink_foundation::clipboard::ClipData::Text("drag".into())],
-        });
-        assert_eq!(r.dnd_state_name(), "leaving");
-        assert!(r.drain_outputs().iter().any(
-            |o| matches!(o,Output::Dnd(DndCmd::HoldSource {id:found,origin,..}) if *found==id && *origin == Some(pos))
-        ));
-    }
-}
-#[test]
 fn zones_respect_lock_pause_disabled_targets_and_immediate_layout_edits() {
     for kind in 0..5 {
         let (mut r, mut l) = setup(false, false, SpeedMode::Physical);
@@ -250,7 +221,7 @@ impl RoutingDiagnostics for Crossings {
 }
 
 #[test]
-fn crossing_evidence_distinguishes_zones_channels_and_native_held_drags() {
+fn crossing_evidence_distinguishes_zones_and_channels() {
     for gap in [false, true] {
         for zone in [false, true] {
             let (mut r, _) = setup(false, gap, SpeedMode::Physical);
@@ -263,27 +234,6 @@ fn crossing_evidence_distinguishes_zones_channels_and_native_held_drags() {
             assert_eq!(*trace.0.lock().unwrap(), vec![zone]);
         }
     }
-    let (mut r, _) = setup(false, true, SpeedMode::Physical);
-    let trace = Arc::new(Crossings::default());
-    r.diagnostics = Some(trace.clone());
-    r.set_dnd_available(true);
-    r.local_button(MouseButton::Left, true);
-    let p = r.pointer.clone().unwrap().local;
-    r.local_motion(100., 0., Some(p), 1);
-    let id = oink_foundation::content::ClipId {
-        origin: A,
-        seq: crate::dnd::DND_SEQ_BIT | 1,
-    };
-    r.on_dnd_event(DndEvent::Detected {
-        id,
-        items: vec![oink_foundation::clipboard::ClipData::Text("drag".into())],
-    });
-    r.on_dnd_event(DndEvent::SourceHeld {
-        id,
-        epoch: r.epoch,
-        ok: true,
-    });
-    assert_eq!(*trace.0.lock().unwrap(), vec![true]);
 }
 
 #[test]
@@ -540,97 +490,16 @@ fn mouse_local_receiver_hides_in_gap_and_reveals_without_stealing_the_travelling
     }
 }
 
-#[test]
-fn delayed_top_edge_detection_uses_current_tangent_mapping() {
-    for os in [Os::MacOS, Os::Windows] {
-        for remote in [false, true] {
-            for before_detection in [false, true] {
-                let layout = Layout {
-                    screens: vec![
-                        placement(A, Rect::new(100., 220., 200., 200.)),
-                        placement(B, Rect::new(0., 0., 400., 200.)),
-                    ],
-                    ..Default::default()
-                };
-                let mut r = native_router(&layout, A, 1.);
-                r.cfg.os = os;
-                r.cfg.settings.dnd_push_fraction = 0.02;
-                r.test_connect(SOURCE, 0);
-                r.peers.get_mut(&SOURCE).unwrap().focus_ready = true;
-                for peer in [B, SOURCE] {
-                    r.test_message(peer, Message::Dnd(crate::dnd::DndMsg::Caps { enabled: true }), 0);
-                }
-                r.set_dnd_available(true);
-                r.set_cursor(Point::new(600., 0.));
-                if remote {
-                    r.held.entry(SOURCE).or_default().buttons.insert(MouseButton::Left);
-                    r.button_refs.insert(MouseButton::Left, 1);
-                    let scale = r
-                        .layout
-                        .reference_per_native_unit(&r.pointer.as_ref().unwrap().screen)
-                        .unwrap();
-                    r.remote_motion(SOURCE, 0., -40. * scale, 1);
-                    if before_detection {
-                        r.remote_motion(SOURCE, -100. * scale, 0., 2);
-                    }
-                } else {
-                    r.local_button(MouseButton::Left, true);
-                    r.local_motion(0., -40., Some(Point::new(600., 0.)), 1);
-                    if before_detection {
-                        r.local_motion(-100., 0., Some(Point::new(500., 0.)), 2);
-                    }
-                }
-                assert_eq!(r.dnd_state_name(), "probing");
-                r.on_dnd_event(DndEvent::Detected {
-                    id: oink_foundation::content::ClipId {
-                        origin: A,
-                        seq: crate::dnd::DND_SEQ_BIT | 1,
-                    },
-                    items: vec![oink_foundation::clipboard::ClipData::Text("drag".into())],
-                });
-                if !before_detection {
-                    if remote {
-                        let scale = r
-                            .layout
-                            .reference_per_native_unit(&r.pointer.as_ref().unwrap().screen)
-                            .unwrap();
-                        r.remote_motion(SOURCE, -100. * scale, 0., 3);
-                    } else {
-                        r.local_motion(-100., 0., Some(Point::new(500., 0.)), 3);
-                    }
-                }
-                let expected = r
-                    .layout
-                    .exit_through_edge(r.pointer.as_ref().unwrap(), (0., -2.))
-                    .unwrap();
-                let dnd::State::Leaving { id, epoch, .. } = &r.dnd.state else {
-                    panic!("expected native hold request")
-                };
-                let (id, epoch) = (*id, *epoch);
-                r.on_dnd_event(DndEvent::SourceHeld { id, epoch, ok: true });
-                near(landing(&mut r).x, expected.local.x);
-            }
-        }
-    }
-}
-
 // Keep these review regressions on the production topology, whose wall sliding
 // and rigid same-computer seams are intentionally richer than SimpleLayout.
-fn review_drag_corner_setup(os: Os, remote: bool, hosted: bool, left_portal: bool, detect: bool, depth: f64) -> Router {
-    let mut l = Layout {
+fn corner_setup(os: Os) -> Router {
+    let l = Layout {
         screens: vec![
             placement(A, Rect::new(0., 0., 200., 200.)),
             placement(B, Rect::new(0., 220., 200., 200.)),
         ],
         ..Default::default()
     };
-    if left_portal {
-        let mut left = placement(B, Rect::new(-220., 0., 200., 200.));
-        left.id.display = "left".into();
-        // Both peer screens use one rigid native-to-canvas transform.
-        left.local = Rect::new(-1100., -1100., 1000., 1000.);
-        l.screens.push(left);
-    }
     let mut r = Router::new(
         RouterConfig::new(
             oink_foundation::session::Boot {
@@ -642,7 +511,6 @@ fn review_drag_corner_setup(os: Os, remote: bool, hosted: bool, left_portal: boo
         ),
         Arc::new(TopologyLayout::from_layout(&l, &Default::default())),
     );
-    r.cfg.settings.dnd_push_fraction = 0.02;
     r.set_local_displays(vec![DisplayInfo {
         key: "screen".into(),
         name: "screen".into(),
@@ -658,169 +526,15 @@ fn review_drag_corner_setup(os: Os, remote: bool, hosted: bool, left_portal: boo
     for peer in [B, SOURCE] {
         r.test_connect(peer, 0);
         r.peers.get_mut(&peer).unwrap().focus_ready = true;
-        r.test_message(peer, Message::Dnd(crate::dnd::DndMsg::Caps { enabled: true }), 0);
     }
-    r.set_dnd_available(true);
     r.set_cursor(Point::new(0., 999.));
-    let input = if remote { SOURCE } else { A };
-    if remote {
-        r.held.entry(input).or_default().buttons.insert(MouseButton::Left);
-        r.button_refs.insert(MouseButton::Left, 1);
-    } else {
-        r.local_button(MouseButton::Left, true);
-    }
-    if hosted {
-        r.dnd.state = dnd::State::Hosting {
-            begin_failed: false,
-            id: oink_foundation::content::ClipId {
-                origin: B,
-                seq: crate::dnd::DND_SEQ_BIT | 1,
-            },
-            input,
-            items: vec![oink_foundation::clipboard::ClipData::Text("drag".into())],
-            push: None,
-        };
-        r.held.entry(input).or_default().buttons.insert(MouseButton::Left);
-        r.button_refs.insert(MouseButton::Left, 1);
-        if !remote {
-            r.buttons.insert(MouseButton::Left, Target::LocalInjected);
-        }
-    }
-    review_drag_motion(&mut r, remote, 0., depth, 1);
-    if !hosted && detect {
-        r.on_dnd_event(DndEvent::Detected {
-            id: oink_foundation::content::ClipId {
-                origin: A,
-                seq: crate::dnd::DND_SEQ_BIT | 1,
-            },
-            items: vec![oink_foundation::clipboard::ClipData::Text("drag".into())],
-        });
-        assert_eq!(r.dnd_state_name(), "ready");
-    } else if hosted {
-        assert!(matches!(r.dnd.state, dnd::State::Hosting { push: Some(_), .. }));
-    }
     r.drain_outputs();
     r
 }
-fn review_drag_motion(r: &mut Router, remote: bool, dx: f64, dy: f64, now: Micros) {
-    if remote {
-        let scale = r
-            .layout
-            .reference_per_native_unit(&r.pointer.as_ref().unwrap().screen)
-            .unwrap();
-        r.remote_motion(SOURCE, dx * scale, dy * scale, now);
-    } else {
-        let p = r.pointer.as_ref().unwrap().local;
-        let c = Rect::new(0., 0., 1000., 1000.).clamp(Point::new(p.x + dx, p.y + dy));
-        r.local_motion(dx, dy, Some(c), now);
-    }
-}
-
-fn review_drag_is_pending(r: &Router, hosted: bool) -> bool {
-    if hosted {
-        matches!(r.dnd.state, dnd::State::Hosting { push: Some(_), .. })
-    } else {
-        matches!(r.dnd.state, dnd::State::Probing { content: Some(_), .. })
-    }
-}
-
-#[test]
-fn review_corner_wall_motion_must_not_count_as_portal_normal_pressure() {
-    let mut failures = Vec::new();
-    for os in [Os::MacOS, Os::Windows] {
-        for remote in [false, true] {
-            for hosted in [false, true] {
-                let mut r = review_drag_corner_setup(os, remote, hosted, false, true, 10.);
-                let mut control = review_drag_corner_setup(os, remote, hosted, false, true, 10.);
-                review_drag_motion(&mut control, remote, 0., 2., 2);
-                assert!(
-                    review_drag_is_pending(&control, hosted),
-                    "normal-only control must stay on source"
-                );
-                // Left is a wall; bottom is the only portal. Of this frame only
-                // two units press toward the portal; 100 units hit the wall.
-                review_drag_motion(&mut r, remote, -100., 2., 2);
-                if !review_drag_is_pending(&r, hosted) {
-                    failures.push(format!(
-                        "{os:?} remote={remote} hosted={hosted}: left-wall distance changed the pending bottom drag to {}", r.dnd_state_name()
-                    ));
-                }
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn review_corner_new_edge_to_same_peer_requires_its_own_pressure() {
-    let mut failures = Vec::new();
-    for os in [Os::MacOS, Os::Windows] {
-        for remote in [false, true] {
-            for hosted in [false, true] {
-                let mut r = review_drag_corner_setup(os, remote, hosted, true, true, 10.);
-                let mut control = review_drag_corner_setup(os, remote, hosted, true, true, 2.);
-                review_drag_motion(&mut control, remote, -20., 0., 2);
-                assert!(
-                    review_drag_is_pending(&control, hosted),
-                    "20 units alone must not cross"
-                );
-                // The new left portal belongs to the same peer, but its 20-unit
-                // push is below the 28.28-unit threshold. Prior bottom pressure
-                // must not become left-edge pressure.
-                review_drag_motion(&mut r, remote, -20., 0., 2);
-                if !review_drag_is_pending(&r, hosted) {
-                    failures.push(format!(
-                        "{os:?} remote={remote} hosted={hosted}: bottom pressure leaked into the left portal; state={}",
-                        r.dnd_state_name()
-                    ));
-                }
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn review_delayed_detection_lands_at_current_tangent_position() {
-    let mut failures = Vec::new();
-    for os in [Os::MacOS, Os::Windows] {
-        for remote in [false, true] {
-            // The normal push has crossed the threshold, but native metadata
-            // has not arrived yet. A tangent frame precedes that callback.
-            let mut r = review_drag_corner_setup(os, remote, false, false, false, 40.);
-            assert_eq!(r.dnd_state_name(), "probing");
-            review_drag_motion(&mut r, remote, 100., 0., 2);
-            assert_eq!(r.dnd_state_name(), "probing");
-            let current = r.pointer.as_ref().unwrap();
-            let expected = r.layout.exit_through_edge(current, (0., 2.)).unwrap();
-            r.on_dnd_event(DndEvent::Detected {
-                id: oink_foundation::content::ClipId {
-                    origin: A,
-                    seq: crate::dnd::DND_SEQ_BIT | 1,
-                },
-                items: vec![oink_foundation::clipboard::ClipData::Text("drag".into())],
-            });
-            let dnd::State::Leaving { gesture, .. } = &r.dnd.state else {
-                panic!("expected native hold request")
-            };
-            let dst = &gesture.landing;
-            if (dst.local.x - expected.local.x).abs() > 1e-3 {
-                failures.push(format!(
-                    "{os:?} remote={remote}: landing x={} but current tangent maps to {}",
-                    dst.local.x, expected.local.x
-                ));
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
 #[test]
 fn review_corner_plain_pointer_honors_actual_portal_damping() {
     use oink_foundation::input::{EdgeResistanceRegion, ScreenEdge};
-    let mut r = review_drag_corner_setup(Os::MacOS, false, false, false, false, 10.);
-    r.local_button(MouseButton::Left, false);
-    assert_eq!(r.dnd_state_name(), "idle");
+    let mut r = corner_setup(Os::MacOS);
     r.set_edge_resistance_regions(vec![EdgeResistanceRegion {
         display: "screen".into(),
         edges: vec![ScreenEdge::Bottom],
@@ -828,7 +542,7 @@ fn review_corner_plain_pointer_honors_actual_portal_damping() {
     }]);
     // Two units of normal motion must not bypass the protected bottom edge
     // just because the first geometric collision is the unprotected left wall.
-    review_drag_motion(&mut r, false, -100., 2., 2);
+    r.local_motion(-100., 2., Some(Point::new(0., 999.)), 2);
     assert_eq!(r.focus().holder, A, "left wall normal bypassed bottom-edge damping");
 }
 
@@ -918,11 +632,11 @@ fn remote_screen_gain_drives_gap_travel_and_wall_delta_once() {
     r.set_cursor(Point::new(990., 500.));
     r.remote_motion(SOURCE, 2. / 686., 0., 1);
     assert!(r.pointer_in_gap());
-    let head = r.trail_pointer().unwrap();
+    let head = r.virtual_position().unwrap();
     assert!((head.x - 1030.).abs() < 1e-9, "{head:?}");
     // Once outside the screen, use the same leaving-screen motion factor.
     r.remote_motion(SOURCE, 1. / 686., 0., 2);
-    assert!((r.trail_pointer().unwrap().x - 1050.).abs() < 1e-9);
+    assert!((r.virtual_position().unwrap().x - 1050.).abs() < 1e-9);
 }
 
 #[test]
@@ -1128,56 +842,13 @@ fn multidisplay_bottom_setup(backing_scale: u32) -> Router {
             .collect(),
     );
     r.cfg.settings.damping.platform_profile = crate::damping::DampingProfile::DepthOnly { depth: 0.5 };
-    r.cfg.settings.dnd_push_fraction = 0.001;
     for peer in [B, SOURCE] {
         r.test_connect(peer, 0);
         r.peers.get_mut(&peer).unwrap().focus_ready = true;
-        r.test_message(peer, Message::Dnd(crate::dnd::DndMsg::Caps { enabled: true }), 0);
     }
-    r.set_dnd_available(true);
     r.set_cursor(Point::new(2600., -0.02));
     r.drain_outputs();
     r
-}
-
-#[test]
-fn multidisplay_bottom_drag_recognition_precedes_damping_for_both_input_sources() {
-    for backing_scale in [1, 2] {
-        for remote in [false, true] {
-            let mut r = multidisplay_bottom_setup(backing_scale);
-            // Establish resistance before the press: it must not survive into
-            // the independent native drag-recognition lifecycle.
-            r.local_motion(0., 2., Some(Point::new(2600., -0.02)), 1);
-            assert!(r.resistance.is_some());
-            if remote {
-                r.held.entry(SOURCE).or_default().buttons.insert(MouseButton::Left);
-                r.button_refs.insert(MouseButton::Left, 1);
-                let scale = r
-                    .layout
-                    .reference_per_native_unit(&r.pointer.as_ref().unwrap().screen)
-                    .unwrap();
-                r.remote_motion(SOURCE, 0., 10. * scale, 2);
-            } else {
-                r.local_button(MouseButton::Left, true);
-                r.local_motion(0., 10., Some(Point::new(2600., -0.02)), 2);
-            }
-            assert!(r.resistance.is_none());
-            assert_eq!(r.dnd_state_name(), "probing");
-            assert!(
-                r.out
-                    .iter()
-                    .any(|o| matches!(o, Output::Dnd(DndCmd::Probe { at }) if at.y < 0.))
-            );
-            r.on_dnd_event(DndEvent::Detected {
-                id: oink_foundation::content::ClipId {
-                    origin: A,
-                    seq: crate::dnd::DND_SEQ_BIT | 1,
-                },
-                items: vec![oink_foundation::clipboard::ClipData::Text("drag".into())],
-            });
-            assert_eq!(r.dnd_state_name(), "leaving", "scale={backing_scale} remote={remote}");
-        }
-    }
 }
 
 #[test]
@@ -1294,5 +965,24 @@ fn passive_entry_topology_damps_departure_channel_even_with_gap_travel() {
             "damp the selected entry channel before leaving its source"
         );
         assert!(r.resistance.is_some(), "gap={gap}");
+    }
+}
+
+#[test]
+fn held_button_and_key_release_on_the_original_device_after_pointer_crossing() {
+    for handoff in [ButtonHandoff::Block, ButtonHandoff::Allow] {
+        let (mut r, _) = setup(false, false, SpeedMode::Physical);
+        r.cfg.settings.button_handoff = handoff;
+        let button = MouseButton::Left;
+        let key = KeyCode::keyboard(4);
+        assert_eq!(r.local_key(key, true, 0), Disposition::Pass);
+        assert_eq!(r.local_button(button, true), Disposition::Pass);
+        let at = r.pointer.as_ref().unwrap().local;
+        r.local_motion(10., 0., Some(at), 1);
+        assert_eq!(r.focus().holder, if handoff == ButtonHandoff::Allow { B } else { A });
+        assert_eq!(r.local_button(button, false), Disposition::Pass);
+        assert_eq!(r.local_key(key, false, 2), Disposition::Pass);
+        assert!(r.buttons.is_empty() && r.keys.is_empty());
+        assert!(!r.handoff_blocked());
     }
 }

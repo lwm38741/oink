@@ -101,7 +101,6 @@ fn main_command_backlog_is_bounded_while_its_ordinary_consumer_is_stalled() {
     for _ in 0..50_000 {
         // What the platform observer sends 20 times a second, forever.
         h.driver.command(InputCommand::PointerSample {
-            application: None,
             scope: Some((focus.epoch, focus.holder)),
             sample: None,
             hidden: false,

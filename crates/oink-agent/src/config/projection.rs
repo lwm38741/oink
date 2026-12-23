@@ -46,7 +46,7 @@ pub(super) fn values(settings: &Settings) -> Vec<(LocalOption, RawValue)> {
             })
             .write(),
         ),
-        (ClipboardEnabled, settings.clipboard_enabled.write()),
+        (ClipboardEnabled, false.write()),
         (ForwardingEnabled, a.forwarding_enabled.write()),
         (ScreenShared, settings.screen_shared.write()),
         (
@@ -74,8 +74,8 @@ pub(super) fn values(settings: &Settings) -> Vec<(LocalOption, RawValue)> {
             })
             .write(),
         ),
-        (CursorTrail, r.cursor_trail.write()),
-        (CursorTrailDuration, settings.cursor_trail_duration_ms.write()),
+        (CursorTrail, false.write()),
+        (CursorTrailDuration, 270u32.write()),
         (RemoteScrollSpeed, r.remote_scroll_speed.write()),
         (InputTransform, transform(&settings.input_transform)),
         (
@@ -98,8 +98,8 @@ pub(super) fn values(settings: &Settings) -> Vec<(LocalOption, RawValue)> {
                 ),
                 (3, r.forward_gestures.write()),
                 (4, r.return_pointer_on_display_sleep.write()),
-                (5, r.wake_displays_on_input.write()),
-                (6, r.dnd.write()),
+                (5, false.write()),
+                (6, false.write()),
             ]),
         ),
         (
@@ -317,7 +317,8 @@ pub(super) fn apply(owner: &OwnerStore, settings: &mut Settings) -> Result<(), S
                     _ => InputMode::Disabled,
                 }
             }
-            ClipboardEnabled => settings.clipboard_enabled = bool::read(&value)?,
+            // Required v1 owner slot. Never apply a legacy peer’s clipboard preference.
+            ClipboardEnabled => {}
             ForwardingEnabled => settings.audio.forwarding_enabled = bool::read(&value)?,
             ScreenShared => settings.screen_shared = bool::read(&value)?,
             ScreenPreferences => {
@@ -346,8 +347,7 @@ pub(super) fn apply(owner: &OwnerStore, settings: &mut Settings) -> Result<(), S
                     super::SpeedMode::ScreenProportional
                 }
             }
-            CursorTrail => settings.routing.cursor_trail = bool::read(&value)?,
-            CursorTrailDuration => settings.cursor_trail_duration_ms = u32::read(&value)?,
+            CursorTrail | CursorTrailDuration => {}
             RemoteScrollSpeed => settings.routing.remote_scroll_speed = f64::read(&value)?,
             InputTransform => {
                 settings.input_transform = super::read_transform(dto::InputTransformValue::read(&value)?)?
@@ -363,7 +363,6 @@ pub(super) fn apply(owner: &OwnerStore, settings: &mut Settings) -> Result<(), S
                 r.forward_gestures = value.forward_gestures()?;
                 r.return_pointer_on_display_sleep = value.return_pointer_on_display_sleep()?;
                 r.wake_displays_on_input = value.wake_displays_on_input()?;
-                r.dnd = value.dnd_enabled()?;
             }
             AudioQuality => {
                 settings.audio.quality = oink_audio::negotiation::Quality::from_number(u32::read(&value)?)
@@ -406,9 +405,9 @@ pub(super) fn apply(owner: &OwnerStore, settings: &mut Settings) -> Result<(), S
             _ => return Err(StoreError::Invalid),
         }
     }
-    settings.routing.emergency_hold_ms = settings.emergency_hold_ms.get();
+    settings.routing.emergency_hold_ms = 0;
+    settings.routing.wake_displays_on_input = false;
     settings.routing.event_frequency = settings.event_frequency;
-    settings.routing.cursor_trail_duration_ms = settings.cursor_trail_duration_ms;
     settings.routing.accept_contacts = settings.accept_contacts;
     settings.routing.game_mode_preference = match settings.game_mode {
         super::GameModePreference::Auto => oink_routing::GameMode::Auto,
@@ -421,8 +420,6 @@ pub(super) fn apply(owner: &OwnerStore, settings: &mut Settings) -> Result<(), S
 pub(super) fn local(settings: &Settings) -> serde_json::Value {
     let mut value = serde_json::to_value(settings).expect("settings serialization");
     // None means current defaults at runtime, not an explicit null preference.
-    value["clipboard"] =
-        serde_json::to_value(settings.clipboard.unwrap_or_else(crate::clip::default_settings)).unwrap();
     value["hotkeys"] = serde_json::to_value(crate::hotkeys::configured(settings.hotkeys.clone())).unwrap();
     let routing = value["routing"].as_object_mut().expect("routing object");
     for field in [
@@ -435,7 +432,6 @@ pub(super) fn local(settings: &Settings) -> serde_json::Value {
         "wake_displays_on_input",
         "dnd",
         "remote_scroll_speed",
-        "cursor_trail",
         "accept_contacts",
         "touchpad_injection",
         "native_multifinger",

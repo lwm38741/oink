@@ -1,4 +1,4 @@
-//! Live telemetry demand follows the actual native window and its selected view.
+//! Live status demand follows the actual native window and its selected view.
 use crate::app::Backend;
 use oink_agent::api::{ApiEvent, LiveViews};
 use std::{
@@ -97,9 +97,7 @@ fn union(a: LiveViews, b: LiveViews) -> LiveViews {
     LiveViews {
         stats: a.stats || b.stats,
         card_signals: a.card_signals || b.card_signals,
-        group_quality: a.group_quality || b.group_quality,
-        audio_quality: a.audio_quality || b.audio_quality,
-        diagnostics: a.diagnostics || b.diagnostics,
+        ..Default::default()
     }
 }
 
@@ -109,7 +107,7 @@ pub(crate) fn forward(app: &AppHandle, event: &ApiEvent) {
     let demand = app.state::<Demand>();
     let mut delivery = demand.delivery.lock().unwrap();
     if matches!(event, ApiEvent::DeviceCards(_)) {
-        delivery.snapshot(Arc::new(event.clone()));
+        delivery.snapshot(|| Arc::new(event.clone()));
     }
     for label in app.webview_windows().keys() {
         if !delivery.visible(label)
@@ -119,10 +117,7 @@ pub(crate) fn forward(app: &AppHandle, event: &ApiEvent) {
                     | ApiEvent::DeviceCardSignals(_)
                     | ApiEvent::Stats(_)
                     | ApiEvent::InputStats(_)
-                    | ApiEvent::ConnectionQuality(_)
-                    | ApiEvent::AudioQuality(_)
                     | ApiEvent::AudioStats(_)
-                    | ApiEvent::DiagnosticsStats(_)
             )
         {
             continue;
@@ -156,7 +151,7 @@ fn set_effective(app: &AppHandle, views: LiveViews) {
 
 pub(crate) fn stats_enabled(app: &AppHandle) -> bool {
     let views = *app.state::<Demand>().effective.lock().unwrap();
-    views.stats || views.group_quality
+    views.stats
 }
 
 #[cfg(target_os = "macos")]
@@ -197,23 +192,19 @@ mod tests {
     #[test]
     fn panel_and_main_demands_are_combined_without_losing_either() {
         let panel = LiveViews {
-            group_quality: true,
             card_signals: true,
             ..Default::default()
         };
         let main = LiveViews {
             stats: true,
-            diagnostics: true,
             ..Default::default()
         };
         assert_eq!(
             union(panel, main),
             LiveViews {
                 stats: true,
-                group_quality: true,
-                diagnostics: true,
-                audio_quality: false,
-                card_signals: true
+                card_signals: true,
+                ..Default::default()
             }
         );
         assert_eq!(union(panel, LiveViews::default()), panel);

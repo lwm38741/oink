@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Tooltip } from 'oink-ui';
 import { Badge, Glyph } from './icons';
-import { alignmentHaptic } from '../arrange/haptics';
+import { alignmentHaptic } from './haptics';
 import { pointerVolume, inVolumeDetent } from './volumeDetent';
 import type { Device } from './types';
 export type SpeakerAction = {

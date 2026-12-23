@@ -16,15 +16,12 @@ use oink_foundation::{
 /// is skipped if a newer mode was already applied inside a capture callback.
 #[derive(Clone, Debug)]
 pub enum InjectItem {
-    /// Local password work holds the existing FIFO, including every remote key pair.
-    LocalUnlock(crate::auto_unlock::typing::Job),
     /// Native FIFO read barrier. Failure is a readback fallback, not an input fault.
     CursorRead {
         scope: u64,
         reply: std::sync::mpsc::SyncSender<cursor::Snapshot>,
     },
-    /// Update ACK follows all preceding releases and native mode operations.
-    UpdateFence(std::sync::Arc<std::sync::atomic::AtomicU8>),
+
     OwnerBegin(std::sync::Arc<std::sync::atomic::AtomicU64>),
     OwnerFence {
         state: std::sync::Arc<std::sync::atomic::AtomicU8>,
@@ -49,13 +46,6 @@ pub enum InjectItem {
     ReleaseAll {
         peer: DeviceId,
     },
-    /// An ordered handoff to the ordinary DnD worker. Begin permits subsequent
-    /// pointer motion while preparing the native session; other events wait for
-    /// completion. No native DnD call runs on this thread.
-    Dnd {
-        command: oink_routing::DndCmd,
-        main: super::MainSender,
-    },
     Stop,
 }
 
@@ -68,58 +58,14 @@ pub struct OrdinaryInput {
     _pending: oink_foundation::pending_age::Pending,
 }
 impl OrdinaryInput {
-    pub(crate) fn queued_at(&self) -> std::time::Instant {
-        self.at
-    }
     pub fn expired(&self) -> bool {
         self.at.elapsed() > std::time::Duration::from_secs(5)
     }
 }
-struct SourceRequest {
-    reply: std::sync::mpsc::SyncSender<DndCompletion>,
-    work: OrdinaryInput,
-}
-
-/// Completion of one ordinary drag command. Dropping the command (including a
-/// closed ordinary queue or early return) also retires the dependency.
-#[derive(Debug)]
-pub struct DndCompletion {
-    pub(crate) work: Option<OrdinaryInput>,
-    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: std::thread::Thread,
-    gate: std::sync::Arc<oink_foundation::wake::WakeGate>,
-    source_motion: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
-}
-impl DndCompletion {
-    fn finish(&mut self) -> u64 {
-        let dropped = self.source_motion.take().map_or(0, |state| {
-            state.fetch_and(!SOURCE_ACTIVE, std::sync::atomic::Ordering::AcqRel) & !SOURCE_ACTIVE
-        });
-        self.release_input();
-        dropped
-    }
-
-    /// A hosted cancellation has submitted its final UP. The ordinary worker
-    /// still owns native Ended/cleanup, but no longer owns the input fence.
-    pub(crate) fn release_input(&self) {
-        self.ready.store(true, std::sync::atomic::Ordering::Release);
-        if self.gate.notify() {
-            self.thread.unpark();
-        }
-    }
-}
-impl Drop for DndCompletion {
-    fn drop(&mut self) {
-        self.finish();
-    }
-}
-const SOURCE_ACTIVE: u64 = 1 << 63;
-
 /// Writer end of the injection queue, held by the input thread.
 type ReleasedCallback = std::sync::Arc<std::sync::Mutex<Box<dyn Fn(DeviceId) + Send>>>;
 
 pub struct InjectHandle {
-    pub(crate) trace: Option<std::sync::Arc<crate::diagnostics::input_trace::InputTrace>>,
     queue: std::sync::Arc<crossbeam_queue::ArrayQueue<Queued>>,
     scheduler: std::sync::Arc<oink_foundation::snapshot::Snapshot<oink_network::link::SchedulerStatus>>,
     thread: std::sync::Arc<std::sync::Mutex<std::thread::Thread>>,
@@ -140,8 +86,6 @@ pub struct InjectHandle {
     failures: std::sync::Arc<std::sync::atomic::AtomicU64>,
     faults: std::sync::Arc<super::input::faults::NativeFaults>,
     mode_applied: std::sync::Arc<std::sync::Mutex<u64>>,
-    source_starts: std::sync::Arc<crossbeam_queue::ArrayQueue<SourceRequest>>,
-    source_motion: std::sync::Arc<std::sync::atomic::AtomicU64>,
     timing: std::sync::Arc<oink_input::timing::InjectionTiming>,
     handoff_epoch: std::sync::atomic::AtomicU64,
     first_motion_epoch: std::sync::atomic::AtomicU64,
@@ -168,15 +112,6 @@ fn session_sensitive(item: &InjectItem) -> bool {
             | InjectItem::RestoreLocal { .. }
             | InjectItem::SetRelativeCapture(true)
             | InjectItem::SetSourceForeground(true)
-            | InjectItem::Dnd {
-                command: oink_routing::DndCmd::Begin { .. }
-                    | oink_routing::DndCmd::HoldSource { .. }
-                    | oink_routing::DndCmd::ExportSource { .. }
-                    | oink_routing::DndCmd::ResumeSource { .. }
-                    | oink_routing::DndCmd::PrepareDrop { .. }
-                    | oink_routing::DndCmd::Probe { .. },
-                ..
-            }
     )
 }
 struct Queued {
@@ -189,7 +124,6 @@ struct Queued {
     mode_sequence: u64,
     _pending: oink_input::timing::Pending,
     source_time: Option<oink_input::source_time::CaptureTime>,
-    report: Option<crate::telemetry::Stamp>,
 }
 struct Posting<'a>(&'a std::sync::atomic::AtomicUsize);
 impl Drop for Posting<'_> {
@@ -234,11 +168,10 @@ impl InjectHandle {
     }
     pub(crate) fn discard_pending(&self) {
         while let Some(queued) = self.queue.pop() {
-            if let InjectItem::OwnerFence { state, .. } | InjectItem::UpdateFence(state) = queued.item {
+            if let InjectItem::OwnerFence { state, .. } = queued.item {
                 state.store(2, std::sync::atomic::Ordering::Release);
             }
         }
-        while self.source_starts.pop().is_some() {}
         if let Some(wake) = self.wake.get() {
             wake();
         }
@@ -289,31 +222,10 @@ impl InjectHandle {
             InjectItem::OwnerBegin(baseline) => {
                 baseline.store(self.failures.load(Ordering::Acquire), Ordering::Release)
             }
-            InjectItem::OwnerFence { state, .. } | InjectItem::UpdateFence(state) => state.store(1, Ordering::Release),
+            InjectItem::OwnerFence { state, .. } => state.store(1, Ordering::Release),
             InjectItem::ReleaseAll { peer } => {
                 assert!(self.released.push(peer).is_ok(), "one release per detached peer");
                 (self.released_callback.lock().unwrap_or_else(|e| e.into_inner()))(peer);
-            }
-            InjectItem::Dnd { command, main }
-                if !session_sensitive(&InjectItem::Dnd {
-                    command: command.clone(),
-                    main: main.clone(),
-                }) =>
-            {
-                let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let completion = DndCompletion {
-                    work: None,
-                    ready,
-                    thread: std::thread::current(),
-                    gate: self.gate.clone(),
-                    source_motion: None,
-                };
-                let _ = main.send(super::MainCommand::Dnd {
-                    command,
-                    completion,
-                    report: None,
-                    safety: self.backend.input_safety(),
-                });
             }
             _ => {}
         }
@@ -335,129 +247,41 @@ impl InjectHandle {
         self.failures.clone()
     }
 
-    pub(crate) fn source_start(&self) -> oink_clipboard::dnd::SourceStart {
-        let requests = self.source_starts.clone();
-        let gate = self.gate.clone();
-        let thread = self.thread.clone();
-        let stopped = self.stopped.clone();
-        let suspended = self.suspended.clone();
-        let backend = self.backend.clone();
-        let age = self.ordinary_age.clone();
-        let producers = self.posting.clone();
-        let backlog = self.backlog_trigger.clone();
-        let input_wake = self.wake.clone();
-        std::sync::Arc::new(move |work| {
-            producers.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            let posting = Posting(&producers);
-            if stopped.load(std::sync::atomic::Ordering::Acquire)
-                || suspended.load(std::sync::atomic::Ordering::Acquire)
-            {
-                return Err("injection owner stopped".into());
-            }
-            let (send, receive) = std::sync::mpsc::sync_channel(1);
-            let at = std::time::Instant::now();
-            let safety = backend.input_safety();
-            age.discard_before(safety.epoch);
-            let pending = age.track_epoch(at, safety.epoch).ok_or("ordinary input queue full")?;
-            requests
-                .push(SourceRequest {
-                    reply: send,
-                    work: OrdinaryInput {
-                        safety,
-                        at,
-                        _pending: pending,
-                    },
-                })
-                .map_err(|_| "source start already pending".to_string())?;
-            drop(posting);
-            if gate.notify() {
-                thread.lock().unwrap_or_else(|e| e.into_inner()).unpark();
-            }
-            let mut completion = receive.recv().map_err(|_| "injection owner stopped".to_string())?;
-            if !backend.input_safety().accepts(safety) {
-                return Err("source start belongs to an obsolete input session".into());
-            }
-            if completion.work.as_ref().is_some_and(OrdinaryInput::expired) {
-                backlog.store(true, std::sync::atomic::Ordering::Release);
-                backend.set_input_paused(true);
-                if let Some(wake) = input_wake.get() {
-                    wake();
-                }
-                return Err("source start exceeded input backlog deadline".into());
-            }
-            work();
-            let dropped = completion.finish();
-            Ok(dropped)
-        })
-    }
     /// Never blocks. The input thread checks `available` before reading I0.
     pub fn push(&self, item: InjectItem) {
         self.push_timed(item, None);
     }
     pub fn push_timed(&self, item: InjectItem, source_time: Option<oink_input::source_time::CaptureTime>) {
-        self.push_reported(item, source_time, None);
+        self.push_reported(item, source_time);
     }
-    pub fn push_reported(
-        &self,
-        item: InjectItem,
-        source_time: Option<oink_input::source_time::CaptureTime>,
-        report: Option<crate::telemetry::Stamp>,
-    ) {
-        self.push_reported_in_epoch(self.backend.input_safety(), item, source_time, report);
+    pub fn push_reported(&self, item: InjectItem, source_time: Option<oink_input::source_time::CaptureTime>) {
+        self.push_reported_in_epoch(self.backend.input_safety(), item, source_time);
     }
     pub(crate) fn push_in_epoch(&self, safety: oink_input::session_gate::InputSafety, item: InjectItem) {
-        self.push_reported_in_epoch(safety, item, None, None);
+        self.push_reported_in_epoch(safety, item, None);
     }
     pub(crate) fn push_reported_in_epoch(
         &self,
         safety: oink_input::session_gate::InputSafety,
         item: InjectItem,
         source_time: Option<oink_input::source_time::CaptureTime>,
-        report: Option<crate::telemetry::Stamp>,
     ) {
-        if let (Some(trace), InjectItem::Dnd { command, .. }) = (&self.trace, &item) {
-            trace.dnd_command(command, "CommandQueued", None, None);
-        }
         let sequence = if matches!(item, InjectItem::SetMode(_) | InjectItem::RestoreLocal { .. }) {
             self.next_mode.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
         } else {
             0
         };
-        self.record_mode_request(&item, sequence);
+
         trace_mode_route(&item, sequence, 2, None);
-        self.enqueue_reported(safety, item, sequence, source_time, report);
-    }
-    fn record_mode_request(&self, item: &InjectItem, sequence: u64) {
-        if let Some(trace) = &self.trace {
-            match item {
-                InjectItem::SetMode(mode) => trace.mode_requested(Some(*mode), None, sequence),
-                InjectItem::RestoreLocal { at } => trace.mode_requested(Some(CaptureMode::Local), Some(*at), sequence),
-                _ => {}
-            }
-        }
+        self.enqueue_reported(safety, item, sequence, source_time);
     }
 
-    pub(crate) fn discard_source_motion(&self) -> bool {
-        self.source_motion
-            .try_update(
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-                |state| (state & SOURCE_ACTIVE != 0).then_some(state + 1),
-            )
-            .is_ok()
-    }
-
-    #[cfg(debug_assertions)]
-    pub(crate) fn source_motion_counter_for_test(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
-        self.source_motion.clone()
-    }
     fn enqueue_reported(
         &self,
         safety: oink_input::session_gate::InputSafety,
         item: InjectItem,
         mode_sequence: u64,
         source_time: Option<oink_input::source_time::CaptureTime>,
-        report: Option<crate::telemetry::Stamp>,
     ) {
         self.posting.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let _posting = Posting(&self.posting);
@@ -467,31 +291,6 @@ impl InjectHandle {
         }
 
         let queued_at = std::time::Instant::now();
-        let report = report.or_else(|| {
-            if matches!(
-                &item,
-                InjectItem::Dnd {
-                    command: oink_routing::DndCmd::Begin { .. },
-                    ..
-                }
-            ) {
-                crate::telemetry::producer().and_then(|p| p.stamp_at(queued_at))
-            } else {
-                None
-            }
-        });
-        if matches!(
-            item,
-            InjectItem::Inject {
-                event: InjectEvent::MoveTo { .. }
-                    | InjectEvent::MoveToWithDelta { .. }
-                    | InjectEvent::MoveRelative { .. },
-                ..
-            }
-        ) && self.discard_source_motion()
-        {
-            return; // Only newly arriving pointer motion is discarded; no replay queue.
-        }
         let first_motion = matches!(
             item,
             InjectItem::Inject {
@@ -521,7 +320,6 @@ impl InjectHandle {
                     _pending: self.timing.pending(queued_at),
                     mode_sequence,
                     source_time,
-                    report,
                 })
                 .is_ok(),
             "input thread exceeded injection reservation"
@@ -541,17 +339,10 @@ impl InjectHandle {
         let _scope = handoff_timing::enter_scope((epoch != 0).then_some(Token { epoch, sequence: 0 }));
         assert!(matches!(item, InjectItem::SetMode(_) | InjectItem::RestoreLocal { .. }));
         let sequence = self.next_mode.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        self.record_mode_request(&item, sequence);
+
         match self.mode_applied.try_lock() {
             Ok(mut applied) => {
-                if apply_mode(
-                    self.backend.as_ref(),
-                    &item,
-                    sequence,
-                    &mut applied,
-                    self.trace.as_ref(),
-                    &self.faults,
-                ) {
+                if apply_mode(self.backend.as_ref(), &item, sequence, &mut applied, &self.faults) {
                     trace_mode_route(&item, sequence, 0, Some(true));
                     return;
                 }
@@ -559,7 +350,7 @@ impl InjectHandle {
             }
             Err(_) => trace_mode_route(&item, sequence, 1, Some(false)),
         }
-        self.enqueue_reported(safety, item, sequence, None, None);
+        self.enqueue_reported(safety, item, sequence, None);
     }
     pub(crate) fn timing(&self) -> std::sync::Arc<oink_input::timing::InjectionTiming> {
         self.timing.clone()
@@ -625,41 +416,19 @@ fn apply_mode(
     item: &InjectItem,
     sequence: u64,
     applied: &mut u64,
-    trace: Option<&std::sync::Arc<crate::diagnostics::input_trace::InputTrace>>,
+
     faults: &super::input::faults::NativeFaults,
 ) -> bool {
     if sequence <= *applied {
         trace_mode_route(item, sequence, 4, Some(true));
         return true;
     }
-    let (mode, restore) = match *item {
-        InjectItem::SetMode(mode) => (Some(mode), None),
-        InjectItem::RestoreLocal { at } => (Some(CaptureMode::Local), Some(at)),
-        _ => unreachable!(),
-    };
-    if let Some(trace) = trace {
-        trace.mode(mode, restore, sequence, true, None);
-    }
     let result = match *item {
         InjectItem::SetMode(mode) => native.set_mode(mode),
-        InjectItem::RestoreLocal { at } => {
-            let trace = trace.cloned();
-            native.restore_local_with_completion(
-                at,
-                Box::new(move |success| {
-                    if let Some(trace) = trace {
-                        trace.mode(Some(CaptureMode::Local), Some(at), sequence, false, Some(success));
-                    }
-                }),
-            )
-        }
+        InjectItem::RestoreLocal { at } => native.restore_local_with_completion(at, Box::new(|_| {})),
         _ => unreachable!("only capture modes carry a sequence"),
     };
-    if (restore.is_none() || result.is_err())
-        && let Some(trace) = trace
-    {
-        trace.mode(mode, restore, sequence, false, Some(result.is_ok()));
-    }
+
     // A mode queued after intentional capture withdrawal needs no native work.
     // The capture owner reports actual required capture failures separately.
     if !matches!(result, Err(oink_input::InputError::NotStarted)) {
@@ -694,13 +463,6 @@ pub fn start_with_backend(
     backend: std::sync::Arc<dyn oink_input::InputBackend>,
     released: Box<dyn Fn(DeviceId) + Send>,
 ) -> std::io::Result<InjectHandle> {
-    start_with_trace(backend, released, None)
-}
-pub(crate) fn start_with_trace(
-    backend: std::sync::Arc<dyn oink_input::InputBackend>,
-    released: Box<dyn Fn(DeviceId) + Send>,
-    trace: Option<std::sync::Arc<crate::diagnostics::input_trace::InputTrace>>,
-) -> std::io::Result<InjectHandle> {
     let timing = oink_input::timing::InjectionTiming::new(CAPACITY);
     let measured = timing.clone();
     let queue = std::sync::Arc::new(crossbeam_queue::ArrayQueue::<Queued>::new(CAPACITY));
@@ -719,11 +481,7 @@ pub(crate) fn start_with_trace(
     let mode_applied = std::sync::Arc::new(std::sync::Mutex::new(0));
     let applied_mode = mode_applied.clone();
     let native = backend.clone();
-    let source_starts = std::sync::Arc::new(crossbeam_queue::ArrayQueue::<SourceRequest>::new(1));
-    let start_requests = source_starts.clone();
-    let source_motion = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let motion_drop = source_motion.clone();
-    let input_trace = trace.clone();
+
     let failures = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let failed = failures.clone();
     let faults = std::sync::Arc::new(super::input::faults::NativeFaults::default());
@@ -737,7 +495,6 @@ pub(crate) fn start_with_trace(
     let backlog_trigger = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let backlog = backlog_trigger.clone();
     let ordinary_age = oink_foundation::pending_age::PendingAge::new(CAPACITY);
-    let ordinary = ordinary_age.clone();
     let spawn = Box::new(move || {
         let measured = measured.clone();
         let input = input.clone();
@@ -748,16 +505,13 @@ pub(crate) fn start_with_trace(
         let stopped_flag = stopped_flag.clone();
         let applied_mode = applied_mode.clone();
         let native = native.clone();
-        let start_requests = start_requests.clone();
-        let motion_drop = motion_drop.clone();
-        let input_trace = input_trace.clone();
+
         let failed = failed.clone();
         let native_faults = native_faults.clone();
         let suspend_request = suspend_request.clone();
         let released = callback.clone();
         let producers = producers.clone();
         let backlog = backlog.clone();
-        let ordinary = ordinary.clone();
         std::thread::Builder::new().name("oink-inject".into()).spawn(move || {
             if let Err(error) = native.start_injection_session() {
                 tracing::error!(%error, "injection session initialization failed");
@@ -780,10 +534,6 @@ pub(crate) fn start_with_trace(
             let mut read_back_at = std::time::Instant::now() + oink_foundation::realtime::READBACK_INTERVAL;
             let mut held = Held::default();
             let mut cursor = cursor::Ledger::default();
-            let mut dnd_pending: Option<(std::sync::Arc<std::sync::atomic::AtomicBool>, bool)> = None;
-            let mut deferred: Option<Queued> = None;
-            let mut source_pending: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
-            let mut rebase_motion = false;
             let mut safety = native.input_safety();
             let mut pause_cleaned = false;
             let safety_wake: oink_input::capture_loop::Wake = {
@@ -804,7 +554,7 @@ pub(crate) fn start_with_trace(
                     || (suspend_request.load(std::sync::atomic::Ordering::Acquire) && !pause_cleaned)
                 {
                     // Pause is out of band: it cannot sit behind a native call,
-                    // DnD completion or queued motion. An in-flight OS call cannot be
+                    // queued motion. An in-flight OS call cannot be
                     // cancelled, but no subsequent old-epoch work may be replayed.
                     let mut cleanup_ok = true;
                     for owner in held.0.keys().copied().collect::<Vec<_>>() {
@@ -816,10 +566,6 @@ pub(crate) fn start_with_trace(
                     if !cleanup_ok {
                         failed.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                     }
-                    dnd_pending = None;
-                    source_pending = None;
-                    motion_drop.store(0, std::sync::atomic::Ordering::Release);
-                    rebase_motion = false;
                     pause_cleaned = suspend_request.load(std::sync::atomic::Ordering::Acquire);
                     if pause_cleaned {
                         native.stop_injection_session();
@@ -855,51 +601,7 @@ pub(crate) fn start_with_trace(
                     scheduling.publish(status.clone());
                     read_back_at = now + oink_foundation::realtime::READBACK_INTERVAL;
                 }
-                // A continuation of the current Begin, not a new ordered command:
-                // Up/Cancel can already be deferred waiting for that same Begin.
-                // Admit its short press section even in that case, without moving
-                // either boundary or any queued motion. Native work stays ordinary.
-                if source_pending
-                    .as_ref()
-                    .is_some_and(|ready| ready.load(std::sync::atomic::Ordering::Acquire))
-                {
-                    source_pending = None;
-                    cursor.clear();
-                    rebase_motion = true;
-                }
-                if source_pending.is_none()
-                    && let Some(request) = start_requests.pop()
-                {
-                    if !safety.accepts(request.work.safety)
-                        || suspend_request.load(std::sync::atomic::Ordering::Acquire)
-                    {
-                        drop(request);
-                        continue;
-                    }
-                    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    source_pending = Some(ready.clone());
-                    motion_drop.store(SOURCE_ACTIVE, std::sync::atomic::Ordering::Release);
-                    let _ = request.reply.send(DndCompletion {
-                        work: Some(request.work),
-                        ready,
-                        thread: std::thread::current(),
-                        gate: parked.clone(),
-                        source_motion: Some(motion_drop.clone()),
-                    });
-                }
-                if source_pending.is_some() {
-                    if parked.prepare_wait() {
-                        std::thread::park_timeout(read_back_at.saturating_duration_since(now));
-                    }
-                    continue;
-                }
-                if dnd_pending
-                    .as_ref()
-                    .is_some_and(|(ready, _)| ready.load(std::sync::atomic::Ordering::Acquire))
-                {
-                    dnd_pending = None;
-                }
-                let Some(queued) = deferred.take().or_else(|| input.pop()) else {
+                let Some(queued) = input.pop() else {
                     if suspend_request.load(std::sync::atomic::Ordering::Acquire) {
                         if producers.load(std::sync::atomic::Ordering::Acquire) != 0 {
                             std::thread::yield_now();
@@ -916,11 +618,11 @@ pub(crate) fn start_with_trace(
                     native.set_input_paused(true);
                     suspend_request.store(true, std::sync::atomic::Ordering::Release);
                     backlog.store(true, std::sync::atomic::Ordering::Release);
-                    if let InjectItem::OwnerFence { state, .. } | InjectItem::UpdateFence(state) = queued.item {
+                    if let InjectItem::OwnerFence { state, .. } = queued.item {
                         state.store(2, std::sync::atomic::Ordering::Release);
                     }
                     while let Some(old) = input.pop() {
-                        if let InjectItem::OwnerFence { state, .. } | InjectItem::UpdateFence(state) = old.item {
+                        if let InjectItem::OwnerFence { state, .. } = old.item {
                             state.store(2, std::sync::atomic::Ordering::Release);
                         }
                     }
@@ -933,37 +635,12 @@ pub(crate) fn start_with_trace(
                     || suspend_request.load(std::sync::atomic::Ordering::Acquire))
                     && session_sensitive(&queued.item)
                 {
-                    // Keep fences, release acknowledgements and drag cancellation.
+                    // Keep fences, release acknowledgements and fences.
                     // Dropping a command retires its pending timing accounting too.
                     if input.len() == CAPACITY / 2
                         && let Some(wake) = input_wake.get()
                     {
                         wake();
-                    }
-                    continue;
-                }
-                // Native drag preparation (e.g. File Provider/AppKit startup) may
-                // take hundreds of milliseconds. Absolute motion must keep the
-                // cursor current instead of freezing it and replaying a burst
-                // afterwards. Preserve every other queue
-                // boundary (especially Up, Cancel and capture modes), including
-                // motion behind that boundary. Windows routes ordinary motion as
-                // MoveToWithDelta too; its delta is capture evidence, not a barrier.
-                // One deferred head retains bounded backpressure; the ordinary worker
-                // wakes us on completion.
-                if let Some((_, motion_allowed)) = &dnd_pending
-                    && !(*motion_allowed
-                        && matches!(
-                            queued.item,
-                            InjectItem::Inject {
-                                event: InjectEvent::MoveTo { .. } | InjectEvent::MoveToWithDelta { .. },
-                                ..
-                            } | InjectItem::CursorRead { .. }
-                        ))
-                {
-                    deferred = Some(queued);
-                    if parked.prepare_wait() {
-                        std::thread::park_timeout(read_back_at.saturating_duration_since(now));
                     }
                     continue;
                 }
@@ -976,7 +653,6 @@ pub(crate) fn start_with_trace(
                 }
                 let _scope = handoff_timing::enter_scope(queued.crossing);
                 match queued.item {
-                    InjectItem::LocalUnlock(job) => job.run(),
                     InjectItem::CursorRead { scope, reply } => {
                         let _ = reply.try_send(cursor.sample(native.as_ref(), scope));
                         if let Some(wake) = input_wake.get() {
@@ -988,7 +664,7 @@ pub(crate) fn start_with_trace(
                             failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
-                    InjectItem::Inject { mut event, from } => {
+                    InjectItem::Inject { event, from } => {
                         if queued.first_motion {
                             handoff_timing::native(Stage::FirstMotionStarted, 0);
                         }
@@ -998,43 +674,12 @@ pub(crate) fn start_with_trace(
                         let class = oink_input::timing::CallClass::event(&event);
                         let called = std::time::Instant::now();
                         measured.native_begin(class, called);
-                        if rebase_motion
-                            && matches!(
-                                event,
-                                InjectEvent::MoveTo { .. }
-                                    | InjectEvent::MoveToWithDelta { .. }
-                                    | InjectEvent::MoveRelative { .. }
-                            )
-                        {
-                            rebase_motion = false;
-                            let current = native.rebase_pointer_motion();
-                            if let InjectEvent::MoveTo { pos } | InjectEvent::MoveToWithDelta { pos, .. } = event {
-                                let current = current.unwrap_or(pos);
-                                event = InjectEvent::MoveToWithDelta {
-                                    pos,
-                                    dx: pos.x - current.x,
-                                    dy: pos.y - current.y,
-                                };
-                            }
-                            // Relative injection already starts at the native cursor on
-                            // both platforms; discarded events never reach its accumulator.
-                        }
                         let cursor_before =
                             matches!(event, InjectEvent::MoveTo { .. } | InjectEvent::MoveToWithDelta { .. })
                                 .then(|| native.cursor_position().ok())
                                 .flatten();
-                        let result = oink_input::source_time::with_injection_source(source, || {
-                            if matches!(event, InjectEvent::Gesture(_))
-                                && input_trace.as_ref().is_some_and(|t| t.enabled())
-                            {
-                                oink_input::gesture_trace::with_source(from, || native.inject(&event))
-                            } else {
-                                native.inject(&event)
-                            }
-                        });
-                        if let Some(trace) = &input_trace {
-                            trace.touchpad_injected(&event, from, &result);
-                        }
+                        let result = oink_input::source_time::with_injection_source(source, || native.inject(&event));
+
                         let success = result.is_ok();
                         cursor.posted(native.as_ref(), queued.pointer_scope, &event, cursor_before, success);
                         if queued.first_motion {
@@ -1042,13 +687,7 @@ pub(crate) fn start_with_trace(
                         }
                         let completed_at = std::time::Instant::now();
                         measured.native_end(class, completed_at.saturating_duration_since(called).as_micros() as u64);
-                        if let (Some(stamp), Some(p)) = (queued.report, crate::telemetry::producer()) {
-                            p.interval(
-                                stamp,
-                                oink_telemetry::Metric::InputReceiveToNativeComplete,
-                                completed_at,
-                            );
-                        }
+
                         if success {
                             held.record(from, &event);
                         } else {
@@ -1067,9 +706,6 @@ pub(crate) fn start_with_trace(
                         {
                             wake();
                         }
-                        if let Some(trace) = &input_trace {
-                            trace.injected(&event, from, success);
-                        }
                     }
                     item @ (InjectItem::SetMode(_) | InjectItem::RestoreLocal { .. }) => {
                         cursor.clear();
@@ -1082,7 +718,6 @@ pub(crate) fn start_with_trace(
                             &item,
                             queued.mode_sequence,
                             &mut applied,
-                            input_trace.as_ref(),
                             &native_faults,
                         );
                         if !success {
@@ -1120,46 +755,6 @@ pub(crate) fn start_with_trace(
                         }
                         (released.lock().unwrap_or_else(|e| e.into_inner()))(peer);
                     }
-                    InjectItem::Dnd { command, main } => {
-                        cursor.clear();
-                        if matches!(&command, oink_routing::DndCmd::Begin { .. }) {
-                            tracing::debug!(
-                                dnd_phase = 31_u64,
-                                elapsed_us = waited.as_micros() as u64,
-                                "drag injection queue wait finished"
-                            );
-                        }
-                        if let (Some(stamp), Some(p)) = (queued.report, crate::telemetry::producer().as_ref()) {
-                            p.interval(stamp, oink_telemetry::Metric::DragQueueWait, started);
-                        }
-                        if let Some(trace) = &input_trace {
-                            trace.dnd_command(&command, "CommandDispatched", Some(waited.as_micros() as u64), None);
-                        }
-                        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let motion_allowed = matches!(command, oink_routing::DndCmd::Begin { .. });
-                        dnd_pending = Some((ready.clone(), motion_allowed));
-                        ordinary.discard_before(queued.safety.epoch);
-                        let Some(pending) = ordinary.track_epoch(queued.at, queued.safety.epoch) else {
-                            continue;
-                        };
-                        let completion = DndCompletion {
-                            work: Some(OrdinaryInput {
-                                safety: queued.safety,
-                                at: queued.at,
-                                _pending: pending,
-                            }),
-                            ready,
-                            thread: std::thread::current(),
-                            gate: parked.clone(),
-                            source_motion: None,
-                        };
-                        let _ = main.send(super::MainCommand::Dnd {
-                            safety: queued.safety,
-                            command,
-                            completion,
-                            report: queued.report,
-                        });
-                    }
                     InjectItem::OwnerBegin(baseline) => {
                         baseline.store(
                             failed.load(std::sync::atomic::Ordering::Acquire),
@@ -1189,18 +784,7 @@ pub(crate) fn start_with_trace(
                             wake();
                         }
                     }
-                    InjectItem::UpdateFence(fence) => {
-                        // Explicit Install interrupts activity. Release the final
-                        // native ledger (including local transformed keys) after
-                        // queued router releases, and acknowledge actual results.
-                        let mut released = true;
-                        for (_, events) in std::mem::take(&mut held.0) {
-                            for event in events {
-                                released &= native.inject(&event).is_ok();
-                            }
-                        }
-                        fence.store(if released { 1 } else { 2 }, std::sync::atomic::Ordering::Release);
-                    }
+
                     InjectItem::Stop => {
                         native.set_source_foreground(false);
                         for owner in held.0.keys().copied().collect::<Vec<_>>() {
@@ -1231,7 +815,6 @@ pub(crate) fn start_with_trace(
     });
     let join = spawn()?;
     Ok(InjectHandle {
-        trace,
         queue,
         gate,
         scheduler,
@@ -1252,8 +835,6 @@ pub(crate) fn start_with_trace(
         failures,
         faults,
         mode_applied,
-        source_starts,
-        source_motion,
         timing,
         handoff_epoch: std::sync::atomic::AtomicU64::new(0),
         first_motion_epoch: std::sync::atomic::AtomicU64::new(0),
@@ -1309,134 +890,6 @@ impl Held {
 
 #[cfg(all(test, debug_assertions))]
 mod tests {
-    #[test]
-    fn local_unlock_pause_discards_buffered_keys_cleans_held_and_stops_local_typing() {
-        use super::*;
-        use oink_input::{InputBackend, KeyCode};
-        use std::{
-            sync::{
-                Arc,
-                atomic::{AtomicU8, AtomicU64, Ordering},
-                mpsc,
-            },
-            time::Instant,
-        };
-        let backend = Arc::new(oink_test_support::input::FakeInput::new());
-        backend.start(Arc::new(|_| oink_input::Disposition::Pass)).unwrap();
-        let handle = start_with_backend(backend.clone(), Box::new(|_| {})).unwrap();
-        let source = DeviceId([1; 32]);
-        handle.push(InjectItem::Inject {
-            from: Some(source),
-            event: InjectEvent::Key {
-                code: KeyCode::keyboard(4),
-                pressed: true,
-            },
-        });
-        let (ready, started) = mpsc::sync_channel(1);
-        let (release, wait) = mpsc::sync_channel(1);
-        let (reply, done) = mpsc::sync_channel(1);
-        handle.push(InjectItem::LocalUnlock(crate::auto_unlock::typing::Job::new(
-            Box::new(move |_| {
-                let mut typing = crate::auto_unlock::typing::Typing::new(Instant::now());
-                typing.before_character(Instant::now(), true, Some(true))?;
-                ready.send(()).unwrap();
-                wait.recv().unwrap();
-                // Pause revokes the local transaction after its first character too.
-                typing.before_character(Instant::now(), false, Some(true))
-            }),
-            reply,
-        )));
-        started.recv().unwrap();
-        backend.take_injected();
-        for pressed in [true, false] {
-            handle.push(InjectItem::Inject {
-                from: Some(DeviceId([2; 32])),
-                event: InjectEvent::Key {
-                    code: KeyCode::keyboard(5),
-                    pressed,
-                },
-            });
-        }
-        backend.set_input_paused(true);
-        release.send(()).unwrap();
-        assert!(done.recv().unwrap().is_err());
-        let ack = Arc::new(AtomicU8::new(0));
-        handle.push(InjectItem::OwnerFence {
-            state: ack.clone(),
-            failures: Arc::new(AtomicU64::new(0)),
-            expect_released: true,
-        });
-        while ack.load(Ordering::Acquire) == 0 {
-            std::thread::yield_now();
-        }
-        assert_eq!(ack.load(Ordering::Acquire), 1);
-        let keys: Vec<_> = backend
-            .take_injected()
-            .into_iter()
-            .filter(|e| matches!(e, InjectEvent::Key { .. }))
-            .collect();
-        assert_eq!(
-            keys,
-            vec![InjectEvent::Key {
-                code: KeyCode::keyboard(4),
-                pressed: false
-            }]
-        );
-    }
-
-    #[test]
-    fn local_unlock_buffers_all_sources_key_pairs_in_fifo_on_finish_or_abort() {
-        use super::*;
-        use oink_foundation::input::KeyCode;
-        use std::sync::{Arc, mpsc};
-        for abort in [false, true] {
-            let backend = Arc::new(oink_test_support::input::FakeInput::new());
-            let handle = start_with_backend(backend.clone(), Box::new(|_| {})).unwrap();
-            let (started, ready) = mpsc::sync_channel(1);
-            let (finish, wait) = mpsc::sync_channel(1);
-            let (reply, result) = mpsc::sync_channel(1);
-            handle.push(InjectItem::LocalUnlock(crate::auto_unlock::typing::Job::new(
-                Box::new(move |_| {
-                    started.send(()).unwrap();
-                    wait.recv().unwrap();
-                    if abort { Err("synthetic abort") } else { Ok(()) }
-                }),
-                reply,
-            )));
-            ready.recv().unwrap();
-            let events = vec![
-                (DeviceId([1; 32]), 4, true),
-                (DeviceId([2; 32]), 5, true),
-                (DeviceId([1; 32]), 4, false),
-                (DeviceId([2; 32]), 5, false),
-            ];
-            for &(source, key, pressed) in &events {
-                handle.push(InjectItem::Inject {
-                    from: Some(source),
-                    event: InjectEvent::Key {
-                        code: KeyCode::keyboard(key),
-                        pressed,
-                    },
-                });
-            }
-            assert!(backend.take_injected().is_empty());
-            finish.send(()).unwrap();
-            assert_eq!(result.recv().unwrap().is_err(), abort);
-            let (done, ack) = mpsc::sync_channel(1);
-            handle.push(InjectItem::CursorRead { scope: 0, reply: done });
-            ack.recv().unwrap();
-            assert_eq!(
-                backend.take_injected(),
-                events
-                    .into_iter()
-                    .map(|(_, key, pressed)| InjectEvent::Key {
-                        code: KeyCode::keyboard(key),
-                        pressed
-                    })
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
 
     #[test]
     fn windows_lock_native_queue_orders_releases_and_rejects_revoked_or_duplicate_authority() {
@@ -1833,194 +1286,8 @@ mod tests {
             Some(300_000)
         );
     }
-    #[test]
-    fn source_press_discards_only_motion_and_rebases_the_first_position() {
-        use oink_input::InputBackend;
-        let backend = std::sync::Arc::new(oink_test_support::input::FakeInput::new());
-        let handle = start_with_backend(backend.clone(), Box::new(|_| {})).unwrap();
-        let (main, commands) = super::super::main_channel();
-        handle.push(InjectItem::Dnd {
-            command: oink_routing::DndCmd::Begin {
-                grant: crate::dnd::test_target(
-                    oink_foundation::content::ClipId {
-                        origin: DeviceId([1; 32]),
-                        seq: 1,
-                    },
-                    1,
-                ),
-                epoch: 1,
-                id: oink_foundation::content::ClipId {
-                    origin: DeviceId([1; 32]),
-                    seq: 1,
-                },
-                at: Point::default(),
-                items: Vec::new(),
-                retained_inventory: None,
-            },
-            main,
-        });
-        let begin = commands.recv().unwrap();
-        let initial = Point::new(40., 50.);
-        handle.push(InjectItem::Inject {
-            event: InjectEvent::MoveTo { pos: initial },
-            from: None,
-        });
-        while backend.cursor_position().unwrap() != initial {
-            std::thread::yield_now();
-        }
-        backend.take_injected();
-        let start = handle.source_start();
-        let (placed, at_window) = std::sync::mpsc::channel();
-        let (release, receive) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            start(&mut || {
-                placed.send(()).unwrap();
-                receive.recv().unwrap();
-            })
-            .unwrap()
-        });
-        at_window.recv().unwrap();
-        for event in [
-            InjectEvent::MoveTo {
-                pos: Point::new(200., 200.),
-            },
-            InjectEvent::MoveToWithDelta {
-                pos: Point::new(300., 300.),
-                dx: 260.,
-                dy: 250.,
-            },
-            InjectEvent::MoveRelative { dx: 400., dy: 400. },
-        ] {
-            handle.push(InjectItem::Inject { event, from: None });
-        }
-        let up = InjectEvent::Button {
-            button: oink_foundation::input::MouseButton::Left,
-            pressed: false,
-        };
-        let key = InjectEvent::Key {
-            code: oink_foundation::input::KeyCode::keyboard(4),
-            pressed: true,
-        };
-        handle.push(InjectItem::Inject {
-            event: key.clone(),
-            from: None,
-        });
-        handle.push(InjectItem::Inject {
-            event: up.clone(),
-            from: None,
-        });
-        handle.push(InjectItem::SetMode(CaptureMode::Local));
-        assert!(backend.injected().is_empty());
-        release.send(()).unwrap();
-        assert_eq!(worker.join().unwrap(), 3);
-        assert!(backend.injected().is_empty(), "Up must still wait for Begin");
-        drop(begin);
-        let next = Point::new(45., 57.);
-        handle.push(InjectItem::Inject {
-            event: InjectEvent::MoveToWithDelta {
-                pos: next,
-                dx: 265.,
-                dy: 257.,
-            },
-            from: None,
-        });
-        while backend.cursor_position().unwrap() != next {
-            std::thread::yield_now();
-        }
-        assert_eq!(
-            backend.take_injected(),
-            vec![
-                key,
-                up,
-                InjectEvent::MoveToWithDelta {
-                    pos: next,
-                    dx: 5.,
-                    dy: 7.
-                }
-            ]
-        );
-    }
     use super::*;
     use oink_foundation::input::KeyCode;
-
-    #[test]
-    fn begin_delivers_both_absolute_motion_forms_before_completion_and_preserves_up() {
-        use oink_foundation::input::MouseButton;
-        let backend = std::sync::Arc::new(oink_test_support::input::FakeInput::new());
-        let peer = DeviceId([1; 32]);
-        let (finished, finish) = std::sync::mpsc::channel();
-        let handle = start_with_backend(backend.clone(), Box::new(move |_| finished.send(()).unwrap())).unwrap();
-        let (main, commands) = super::super::main_channel();
-        handle.push(InjectItem::Dnd {
-            command: oink_routing::DndCmd::Begin {
-                grant: crate::dnd::test_target(
-                    oink_foundation::content::ClipId {
-                        origin: DeviceId([1; 32]),
-                        seq: 1,
-                    },
-                    1,
-                ),
-                epoch: 1,
-                id: oink_foundation::content::ClipId { origin: peer, seq: 1 },
-                at: Point::new(0., 0.),
-                items: Vec::new(),
-                retained_inventory: None,
-            },
-            main,
-        });
-        let read_before_motion = handle.read_cursor(0);
-        let plain = InjectEvent::MoveTo {
-            pos: Point::new(1., 0.),
-        };
-        let with_delta = InjectEvent::MoveToWithDelta {
-            pos: Point::new(2., 0.),
-            dx: 1.,
-            dy: 0.,
-        };
-        let up = InjectEvent::Button {
-            button: MouseButton::Left,
-            pressed: false,
-        };
-        let after_up = InjectEvent::MoveToWithDelta {
-            pos: Point::new(3., 0.),
-            dx: 1.,
-            dy: 0.,
-        };
-        for event in [&plain, &with_delta, &up, &after_up] {
-            handle.push(InjectItem::Inject {
-                event: event.clone(),
-                from: Some(peer),
-            });
-        }
-        handle.push(InjectItem::ReleaseAll { peer });
-        // Retain the actual ordinary-worker completion, without a timed fake Begin.
-        let begin = commands.recv().unwrap();
-        assert!(matches!(
-            begin,
-            super::super::MainCommand::Dnd {
-                command: oink_routing::DndCmd::Begin { .. },
-                ..
-            }
-        ));
-        while backend.injected().len() < 2 {
-            std::thread::yield_now();
-        }
-        let during_begin = backend.injected();
-        let read_during_begin = read_before_motion.try_recv();
-        // Release before asserting so a broken motion filter cannot strand teardown.
-        drop(begin);
-        finish.recv().unwrap();
-        assert!(
-            read_during_begin.is_ok(),
-            "readback may not block motion behind a Begin fence"
-        );
-        assert_eq!(
-            during_begin,
-            vec![plain.clone(), with_delta.clone()],
-            "absolute motion must arrive before Begin completes; Up remains a barrier"
-        );
-        assert_eq!(backend.take_injected(), vec![plain, with_delta, up, after_up]);
-    }
 
     #[test]
     fn callback_mode_never_waits_for_an_in_flight_mode_call() {

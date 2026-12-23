@@ -155,7 +155,7 @@ impl Router {
         }
     }
 
-    /// true = may hand off. DnD/blocked handoffs are handled before this function.
+    /// true = may hand off. Blocked handoffs are handled before this function.
     pub(super) fn push_resistance(
         &mut self,
         origin: DeviceId,

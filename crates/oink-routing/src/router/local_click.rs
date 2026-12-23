@@ -1,4 +1,4 @@
-//! Local physical clicks use a distributed drag barrier before publishing a
+//! Local physical clicks use a distributed vote before publishing a
 //! focus claim. Every online participant can propose; no holder arbitrates.
 use super::*;
 
@@ -37,7 +37,7 @@ impl Router {
     }
     // Controllability is advertised by the agent as InputCapability and maps
     // locally to paused. Capture readiness is separate: a capture-less source
-    // cannot click, but can still vote on a drag it is receiving/hosting.
+    // cannot click, but can still vote on focus.
     fn local_click_voter(&self) -> bool {
         !self.paused && !self.fully_paused
     }
@@ -123,12 +123,6 @@ impl Router {
     }
     pub(super) fn local_click_preparing(&self, epoch: u64, holder: DeviceId) -> bool {
         self.local_click.pending.contains_key(&(epoch, holder))
-            || (self.dnd_pointer_active()
-                && self
-                    .local_click
-                    .committed
-                    .as_ref()
-                    .is_some_and(|(e, h, _)| (*e, *h) == (epoch, holder)))
     }
     fn local_click_scope_valid(&self, scope: &FocusScope) -> bool {
         let current = self.local_click_scope();
@@ -136,6 +130,7 @@ impl Router {
             && scope.members.iter().all(|member| current.members.contains(member))
             && scope.members.iter().map(|m| m.0).collect::<HashSet<_>>().len() == scope.members.len()
     }
+    #[cfg(test)]
     pub(super) fn local_click_reserved(&self) -> bool {
         !self.local_click.pending.is_empty()
     }
@@ -148,7 +143,6 @@ impl Router {
                 && !self.fresh_join
                 && self.local_click.pending.is_empty())
             || !self.local_click_available()
-            || self.dnd_pointer_active()
             || self.local_click.pending.keys().any(|(_, holder)| *holder == self.me())
         {
             return;
@@ -214,7 +208,7 @@ impl Router {
         if !self.local_click_scope_valid(&scope) {
             // This member sees a different online set (for example a link the
             // proposer lacks), so it can never accept. Refuse now: silence
-            // would hold the proposer's and every voter's drag barrier.
+            // would hold the proposer's and every voter's reservation.
             if phase == PREPARE
                 && from == holder
                 && (self.local_click_voter() || scope.members.iter().any(|(d, _)| *d == self.me()))
@@ -256,7 +250,7 @@ impl Router {
                     return;
                 }
                 if !self.local_click.pending.contains_key(&key) {
-                    if self.dnd_pointer_active() || self.local_click.pending.len() >= 16 {
+                    if self.local_click.pending.len() >= 16 {
                         self.local_click_retire(epoch, holder);
                         self.local_click
                             .cancelled
@@ -310,11 +304,9 @@ impl Router {
                 {
                     self.local_click.committed = Some((epoch, holder, scope.clone()));
                 }
-                if !self.dnd_pointer_active() {
-                    self.local_click.pending.remove(&key);
-                    self.local_click_retire(epoch, holder);
-                    self.local_click_apply(epoch, holder, scope);
-                }
+                self.local_click.pending.remove(&key);
+                self.local_click_retire(epoch, holder);
+                self.local_click_apply(epoch, holder, scope);
             }
             ABORT if from == holder => {
                 self.local_click.pending.remove(&key);
@@ -383,7 +375,7 @@ impl Router {
     }
     fn local_click_apply(&mut self, epoch: u64, holder: DeviceId, scope: FocusScope) {
         // A certified greater claim also retires losing reservations whose own
-        // commit was lost. Retaining only the winner must not leak a drag gate.
+        // commit was lost. Retaining only the winner must not leak a reservation.
         let obsolete: Vec<_> = self
             .local_click
             .pending
@@ -398,7 +390,6 @@ impl Router {
         if !claim_newer((epoch, holder), (self.epoch, self.claim)) {
             return;
         }
-        // All members reserved against starting a drag before acknowledging.
         // The ordinary focus transition owns modifier retargeting and release.
         if self
             .local_click
@@ -637,27 +628,6 @@ mod tests {
         assert!(g.iter().all(|r| r.claim == DeviceId([1; 32])));
     }
     #[test]
-    fn remote_drag_vetoes_click_and_is_not_cancelled() {
-        let mut g = group();
-        let source = g[0].me();
-        g[0].cfg.settings.mouse_mode = InputMode::Shared;
-        g[0].set_dnd_available(true);
-        g[0].cfg.settings.dnd = true;
-        g[0].dnd_source_learned(
-            oink_foundation::content::ClipId { origin: source, seq: 1 },
-            source,
-            vec![],
-        );
-        assert!(g[0].dnd_pointer_active());
-        // Drop the announcement: a third machine cannot know this drag yet.
-        g[0].out.clear();
-        click(&mut g[1]);
-        pump(&mut g, true);
-        assert!(g.iter().all(|r| r.claim == source));
-        assert!(g[0].dnd_pointer_active());
-        assert!(g.iter().all(|r| !r.local_click_reserved()));
-    }
-    #[test]
     fn lost_prepare_and_commit_repair_from_existing_state_envelope() {
         let mut g = group();
         click(&mut g[1]);
@@ -728,7 +698,7 @@ mod tests {
     #[test]
     fn member_with_a_different_online_scope_refuses_instead_of_holding_the_barrier() {
         // D is online only for C (partial mesh). B cannot poll D, so C must refuse
-        // B's proposal at once; silence would hold A's and B's drag barrier forever.
+        // B's proposal at once; silence would hold A's and B's reservation forever.
         let mut g = group();
         let d = DeviceId([4; 32]);
         g[2].test_connect(d, 0);
@@ -809,28 +779,6 @@ mod tests {
         }
         pump(&mut g, false);
         assert!(g.iter().all(|r| r.key_refs.is_empty()));
-    }
-    #[test]
-    fn reservation_blocks_new_drag_until_decision() {
-        let mut g = group();
-        click(&mut g[1]);
-        let scope = g[1].local_click_scope();
-        g[0].local_click_receive(DeviceId([2; 32]), 11, DeviceId([2; 32]), scope, PREPARE);
-        assert!(g[0].local_click_reserved());
-        g[0].cfg.settings.mouse_mode = InputMode::Shared;
-        g[0].cfg.settings.dnd = true;
-        g[0].set_dnd_available(true);
-        g[0].dnd_source_learned(
-            oink_foundation::content::ClipId {
-                origin: DeviceId([1; 32]),
-                seq: 1,
-            },
-            DeviceId([1; 32]),
-            vec![],
-        );
-        assert!(!g[0].dnd_pointer_active());
-        pump(&mut g, false);
-        assert!(g.iter().all(|r| !r.local_click_reserved()));
     }
     #[test]
     fn stale_scope_cannot_reclaim_after_process_replacement() {
@@ -1010,27 +958,6 @@ mod tests {
         click(&mut g[1]);
         pump(&mut g, false);
         assert!(g.iter().all(|r| r.claim == DeviceId([2; 32])));
-    }
-    #[test]
-    fn eligible_drag_still_vetoes_with_an_uncontrollable_observer_online() {
-        let mut g = group();
-        controllable(&mut g, 2, false);
-        let source = g[0].me();
-        g[0].cfg.settings.mouse_mode = InputMode::Shared;
-        g[0].set_dnd_available(true);
-        g[0].cfg.settings.dnd = true;
-        g[0].dnd_source_learned(
-            oink_foundation::content::ClipId { origin: source, seq: 1 },
-            source,
-            vec![],
-        );
-        assert!(g[0].dnd_pointer_active());
-        g[0].out.clear();
-        click(&mut g[1]);
-        pump(&mut g, true);
-        assert!(g.iter().all(|r| r.claim == source));
-        assert!(g[0].dnd_pointer_active());
-        assert!(g.iter().all(|r| !r.local_click_reserved()));
     }
     #[test]
     fn observer_can_repair_a_committed_claim() {

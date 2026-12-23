@@ -43,10 +43,9 @@ fn exit_child() {
             input: Arc::new(oink_test_support::input::FakeInput::new()),
             displays: vec![],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: false,
+            native_surfaces: false,
         },
         true,
     )
@@ -133,19 +132,7 @@ fn wait_for(child: &mut std::process::Child, ready: impl Fn() -> bool) {
     }
 }
 
-fn recoveries(home: &Path) -> usize {
-    std::fs::read_dir(home.join("Logs/Diagnostics"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.file_name().to_string_lossy().contains("-recovered_crash-")
-                && e.path().extension().is_some_and(|e| e == "zip")
-        })
-        .count()
-}
-
-fn restart_and_check(home: &Path, expected: usize) {
-    use oink_agent::api::AgentApi;
+fn restart_and_check(home: &Path) {
     watchdog::phase("restart AgentHost after child exit");
     let host = AgentHost::start_with_fake_platform(
         NodeOptions {
@@ -153,28 +140,27 @@ fn restart_and_check(home: &Path, expected: usize) {
             input: Arc::new(oink_test_support::input::FakeInput::new()),
             displays: vec![],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: false,
+            native_surfaces: false,
         },
         false,
     )
     .unwrap();
-    watchdog::phase("wait for crash recovery");
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    while host.node().diagnostics_status().unwrap().recovering {
-        assert!(std::time::Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(recoveries(home), expected);
+    assert!(
+        !home.join("Logs/Diagnostics").exists(),
+        "unexpected diagnostic output after restart"
+    );
     watchdog::phase("restarted host shutdown");
     host.shutdown();
 }
 
 #[test]
-fn fatal_host_panic_keeps_crash_recovery() {
-    let _scenario = watchdog::Scenario::new(module_path!(), "fatal_host_panic_keeps_crash_recovery");
+fn host_restarts_after_fatal_panic_without_writing_diagnostics() {
+    let _scenario = watchdog::Scenario::new(
+        module_path!(),
+        "host_restarts_after_fatal_panic_without_writing_diagnostics",
+    );
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["exit_child", "--exact", "--nocapture"])
@@ -185,12 +171,12 @@ fn fatal_host_panic_keeps_crash_recovery() {
     watchdog::phase(&format!("wait for synthetic-panic child pid={} to exit", child.id()));
     let status = child.wait().unwrap();
     assert!(!status.success());
-    restart_and_check(home.path(), 1);
+    restart_and_check(home.path());
 }
 
 #[test]
-fn ipc_stop_is_clean_but_process_kill_recovers() {
-    let _scenario = watchdog::Scenario::new(module_path!(), "ipc_stop_is_clean_but_process_kill_recovers");
+fn host_restarts_after_ipc_stop_or_forced_termination() {
+    let _scenario = watchdog::Scenario::new(module_path!(), "host_restarts_after_ipc_stop_or_forced_termination");
     for kill in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -214,7 +200,7 @@ fn ipc_stop_is_clean_but_process_kill_recovers() {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(child.wait().unwrap().success(), !kill);
-        restart_and_check(home.path(), usize::from(kill));
+        restart_and_check(home.path());
     }
 }
 

@@ -60,7 +60,7 @@ fn label(language: UiLanguage, id: &str) -> &'static str {
         "pause" => ["Pause sharing", "暂停共享", "共有を一時停止", "공유 일시 중지"],
         "resume" => ["Resume sharing", "恢复共享", "共有を再開", "공유 재개"],
         "show" => ["Show main window", "显示主界面", "メインウインドウを表示", "주 창 표시"],
-        "about" => ["About Oink", "关于 Oink", "Oink について", "Oink 정보"],
+
         "quit" => ["Quit Oink", "退出 Oink", "Oink を終了", "Oink 종료"],
         _ => ["", "", "", ""],
     };
@@ -281,7 +281,7 @@ pub fn launch_command(args: impl IntoIterator<Item = String>) -> Option<String> 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellAction {
     Show,
-    About,
+
     Quit,
 }
 
@@ -384,7 +384,7 @@ pub fn dispatch(api: &dyn crate::api::AgentApi, id: &str) -> crate::api::ApiResu
 pub fn shell_command(id: &str) -> Option<ShellAction> {
     match id {
         "show" => Some(ShellAction::Show),
-        "about" => Some(ShellAction::About),
+
         "quit" => Some(ShellAction::Quit),
         _ => None,
     }
@@ -393,7 +393,7 @@ pub fn shell_command(id: &str) -> Option<ShellAction> {
 pub fn disconnected_model(language: UiLanguage) -> Model {
     Model {
         groups: Vec::new(),
-        tasks: ["show", "about", "quit"]
+        tasks: ["show", "quit"]
             .into_iter()
             .map(|id| Item {
                 id,
@@ -552,13 +552,13 @@ mod dispatch_tests {
     use super::*;
     use crate::{
         api::AgentApi,
-        snapshot_tests::{Displays, start_with_clip, until},
+        snapshot_tests::{Displays, start_test_node, until},
     };
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_exit_choice_remains_checked_when_output_is_unavailable() {
         let home = tempfile::tempdir().unwrap();
         let net = oink_test_support::network_config(home.path().into(), "synthetic", 0);
-        let node = start_with_clip(&net, &Displays::new("screen"), None).await;
+        let node = start_test_node(&net, &Displays::new("screen")).await;
         let n = node.clone();
         tokio::task::spawn_blocking(move || {
             n.set_audio_settings(serde_json::from_value(serde_json::json!({"forwarding_enabled": true})).unwrap())
@@ -614,7 +614,7 @@ mod dispatch_tests {
     async fn native_commands_apply_requested_modes_and_pause_without_toggling_twice() {
         let home = tempfile::tempdir().unwrap();
         let net = oink_test_support::network_config(home.path().into(), "synthetic", 0);
-        let node = start_with_clip(&net, &Displays::new("screen"), None).await;
+        let node = start_test_node(&net, &Displays::new("screen")).await;
         let (completed, received) = std::sync::mpsc::channel();
         let subscription = node.subscribe(std::sync::Arc::new(move |event| {
             if let crate::api::ApiEvent::DeviceControlCompleted(done) = event {
@@ -722,7 +722,7 @@ mod dispatch_tests {
 mod startup_menu_tests {
     use super::*;
     #[test]
-    fn backend_startup_failure_keeps_show_about_and_quit_available() {
+    fn backend_startup_failure_keeps_show_and_quit_available() {
         for language in [
             UiLanguage::English,
             UiLanguage::SimplifiedChinese,
@@ -731,10 +731,7 @@ mod startup_menu_tests {
         ] {
             let menu = disconnected_model(language);
             assert!(menu.groups.is_empty());
-            assert_eq!(
-                menu.tasks.iter().map(|i| i.id).collect::<Vec<_>>(),
-                ["show", "about", "quit"]
-            );
+            assert_eq!(menu.tasks.iter().map(|i| i.id).collect::<Vec<_>>(), ["show", "quit"]);
             assert!(
                 menu.tasks
                     .iter()

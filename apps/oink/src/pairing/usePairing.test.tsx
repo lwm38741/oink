@@ -12,7 +12,7 @@ describe('nearby membership projection shared by the add-device and menu-bar pan
   it.each([true,false])('reacts to member add/remove by DeviceId (main window: %s)',activeWindow=>{
     setLanguage('en');
     let members:string[]=[];
-    read.mockImplementation(()=>({boot:null,nearby:{revision:'1',rows:[row('member'),row('stranger')]},cards:{cards:members.map(device=>({device}))},blocked:null,pairings:null,pairingEvents:[]} as unknown as AgentState));
+    read.mockImplementation(()=>({boot:null,nearby:{revision:'1',rows:[row('member'),row('stranger')]},cards:{cards:members.map(device=>({device}))},pairings:null,pairingEvents:[]} as unknown as AgentState));
     const {result,rerender}=renderHook(()=>usePairing(activeWindow));
     expect(result.current.nearby.map(p=>p.id)).toEqual(['member','stranger']);
     members=['member'];rerender();

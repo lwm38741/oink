@@ -468,31 +468,8 @@ async fn stream_events(
     result
 }
 
-/// Same completed-result contract for CLI and RemoteApi/UI saves. The server
-/// single-flights saves; a transport deadline cannot imply that it cancelled one.
-pub(crate) const DIAGNOSTICS_SAVE_TIMEOUT: Option<Duration> = None;
-
-/// Package hydration can legitimately outlast an ordinary IPC call. Its native
-/// reader owns completion/failure; a transport deadline would report failure
-/// while the backend is still staging. Both UI pooled calls and CLI use this.
-pub(crate) fn response_timeout(request: Option<&Request>, ordinary: Duration) -> Option<Duration> {
-    match request {
-        Some(Request::ExportDiagnostics { .. }) => DIAGNOSTICS_SAVE_TIMEOUT,
-        Some(Request::Update {
-            command: api::UpdateCommand::OpenLocal { .. },
-        }) => None,
-        _ => Some(ordinary),
-    }
-}
-pub(crate) fn diagnostics_read_error(error: std::io::Error) -> String {
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-    ) {
-        "诊断保存等待超时，结果尚未确认；服务端可能仍在保存，请用 diagnostics list 或界面列表查询，重复保存会合并正在执行的请求。".into()
-    } else {
-        format!("诊断保存连接中断，结果尚未确认：{error}；请用 diagnostics list 或界面列表查询。")
-    }
+pub(crate) fn response_timeout(_: Option<&Request>, ordinary: Duration) -> Option<Duration> {
+    Some(ordinary)
 }
 
 /// 命令行一侧：调用正在运行的服务进程。
@@ -534,13 +511,7 @@ impl Client {
         zeroize::Zeroize::zeroize(&mut *line);
         let mut r = std::io::BufReader::new(s);
         let mut out = String::new();
-        r.read_line(&mut out).map_err(|error| {
-            if matches!(env.call, Some(Request::ExportDiagnostics { .. })) {
-                anyhow::anyhow!(diagnostics_read_error(error))
-            } else {
-                error.into()
-            }
-        })?;
+        r.read_line(&mut out)?;
         let v: serde_json::Value = serde_json::from_str(&out)?;
         #[cfg(target_os = "macos")]
         if v["closing"] == CLOSING_BUILD_MISMATCH {
@@ -668,10 +639,9 @@ mod tests {
             input: Arc::new(oink_test_support::input::FakeInput::new()),
             displays: vec![],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: false,
+            native_surfaces: false,
         })
         .await
         .unwrap();
@@ -758,10 +728,9 @@ mod tests {
             input: Arc::new(oink_test_support::input::FakeInput::new()),
             displays: vec![],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: false,
+            native_surfaces: false,
         })
         .await
         .unwrap();
@@ -796,58 +765,6 @@ mod tests {
         assert!(*node.stop_receiver().borrow());
         drop(client);
         node.shutdown().await;
-    }
-
-    #[test]
-    fn package_hydration_has_no_response_deadline_and_next_call_restores_its_bound() {
-        let package = Request::Update {
-            command: api::UpdateCommand::OpenLocal {
-                path: "/received/Oink.dmg".into(),
-            },
-        };
-        let ordinary = Request::Update {
-            command: api::UpdateCommand::Check,
-        };
-        for duration in [Duration::from_secs(30), Duration::from_secs(120)] {
-            assert_eq!(response_timeout(Some(&package), duration), None);
-            assert_eq!(response_timeout(Some(&ordinary), duration), Some(duration));
-            assert_eq!(response_timeout(None, duration), Some(duration));
-        }
-    }
-    #[test]
-    fn diagnostic_save_socket_timeout_explains_unconfirmed_completion() {
-        let listener = (47470..=47489)
-            .find_map(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
-            .unwrap();
-        let client = Client {
-            client_id: [1; 16],
-            endpoint: Endpoint {
-                address: transport::Address::Legacy {
-                    port: listener.local_addr().unwrap().port(),
-                },
-                token: "save-timeout".into(),
-            },
-        };
-        let (release, wait) = std::sync::mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let (_connection, _) = listener.accept().unwrap();
-            wait.recv_timeout(Duration::from_secs(5)).unwrap();
-        });
-        let error = client
-            .roundtrip_with_timeout(
-                &Envelope {
-                    call: Some(Request::ExportDiagnostics { last_minutes: None }),
-                    ..client.envelope()
-                },
-                Some(Duration::from_millis(10)),
-            )
-            .unwrap_err();
-        release.send(()).unwrap();
-        server.join().unwrap();
-        let message = error.to_string();
-        assert!(message.contains("结果尚未确认"), "{message}");
-        assert!(message.contains("diagnostics list"), "{message}");
-        assert!(!message.contains("os error"), "{message}");
     }
 
     #[test]

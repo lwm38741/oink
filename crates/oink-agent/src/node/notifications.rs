@@ -90,6 +90,7 @@ impl Notifications {
 }
 
 impl Node {
+    #[cfg(test)]
     pub(crate) fn track_microphone_notice(&self, id: &str, muted: bool) {
         lock(&self.inner.notifications)
             .microphone_requests
@@ -931,10 +932,9 @@ mod tests {
             input,
             displays: vec![display("left", -1000.), display("right", 0.)],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: false,
-            cursor_trail: false,
+            native_surfaces: false,
         }
     }
     fn request() -> Notification {
@@ -1233,7 +1233,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ipc_filtering_selection_and_device_local_persistence() {
+    async fn ipc_notification_selection_and_retired_level_rejection() {
         let home = tempfile::tempdir().unwrap();
         let node = Node::prepare(options(home.path())).unwrap();
         let request: api::Request = serde_json::from_value(
@@ -1247,13 +1247,11 @@ mod tests {
         assert_eq!(receipt.screen.as_ref().unwrap().display, "left");
         assert!(!receipt.remote);
         let before = lock(&node.inner.config).owner().clone();
-        node.set_ui_preferences(serde_json::from_value(serde_json::json!({"notification_level":"disabled"})).unwrap())
-            .unwrap();
-        assert!(node.notify(self::request()).unwrap().is_none());
-        assert_eq!(node.settings().notification_level, api::NotificationSetting::Disabled);
-        assert_eq!(
-            AgentConfig::load_from(home.path()).unwrap().settings.notification_level,
-            api::NotificationSetting::Disabled
+        assert!(
+            node.set_ui_preferences(
+                serde_json::from_value(serde_json::json!({"notification_level":"disabled"})).unwrap()
+            )
+            .is_err()
         );
         assert_eq!(before, lock(&node.inner.config).owner().clone());
     }
@@ -1588,7 +1586,7 @@ mod tests {
 #[cfg(all(test, debug_assertions))]
 mod remote_tests {
     use super::*;
-    use crate::snapshot_tests::{Displays, pair, start_with_clip, until};
+    use crate::snapshot_tests::{Displays, pair, start_test_node, until};
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn negotiated_remote_delivery_and_released_peer_fallback() {
         for supported in [true, false] {
@@ -1596,16 +1594,15 @@ mod remote_tests {
             let home_b = tempfile::tempdir().unwrap();
             let a_config = oink_test_support::network_config(home_a.path().to_path_buf(), "synthetic-a", 0);
             let b_config = oink_test_support::network_config(home_b.path().to_path_buf(), "synthetic-b", 0);
-            let a = start_with_clip(&a_config, &Displays::new("a"), None).await;
+            let a = start_test_node(&a_config, &Displays::new("a")).await;
             let mut options = NodeOptions {
                 net: b_config,
                 input: Arc::new(oink_test_support::input::FakeInput::new()),
                 displays: Vec::new(),
                 display_backend: Some(Displays::new("b")),
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: false,
-                cursor_trail: false,
+                native_surfaces: false,
             };
             options.net.bind_ip = "127.0.0.1".parse().unwrap();
             let b = Node::prepare(options).unwrap();

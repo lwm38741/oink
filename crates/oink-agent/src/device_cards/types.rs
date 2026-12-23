@@ -464,8 +464,6 @@ pub struct DeviceCardActions {
     pub keyboard_local: CardAction,
     pub keyboard_disabled: CardAction,
     pub keyboard_enabled: CardAction,
-    pub clipboard_shared: CardAction,
-    pub clipboard_local: CardAction,
     pub forwarding_enabled: CardAction,
     pub forwarding_disabled: CardAction,
 }
@@ -481,7 +479,6 @@ pub struct DeviceCardStatus {
     pub keyboard: KeyboardCard,
     pub speaker: SpeakerCard,
     pub microphone: MicrophoneCard,
-    pub clipboard: ResourceCard,
     pub game: GameCard,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

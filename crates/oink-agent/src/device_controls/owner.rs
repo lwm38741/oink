@@ -286,9 +286,6 @@ impl Node {
         if applied.cleanup_pending {
             return Err(Failure::ApplyFailed);
         }
-        if let Some(clip) = self.clipboard() {
-            clip.set_enabled(settings.clipboard_enabled);
-        }
         self.publish_local_options();
         Ok(())
     }
@@ -356,17 +353,6 @@ impl Node {
                 item.persisted,
             )
         } else {
-            #[cfg(windows)]
-            let _observation = if matches!(
-                option,
-                dto::LocalOption::SyncSystemArrangement | dto::LocalOption::DisableHiddenDisplays
-            ) {
-                let guard = lock(&self.inner.profiles.native.observation_gate);
-                let _ = self.follow_windows_reconnections().map_err(|_| Failure::ApplyFailed)?;
-                Some(guard)
-            } else {
-                None
-            };
             let _gate = self.owner_gate();
             self.owner_authority(requester, group, &Message::ConfigSetLocalOption(request.clone()))?;
             let emergency_sequence = self
@@ -427,43 +413,9 @@ impl Node {
                 lock(&self.inner.config).owner().preferences()
             };
             self.preflight_owner_preferences(owner_preferences)?;
-            #[cfg(windows)]
-            if matches!(
-                option,
-                dto::LocalOption::SyncSystemArrangement | dto::LocalOption::DisableHiddenDisplays
-            ) && !bool::read(&patch).map_err(|_| Failure::InvalidValue)?
-                && let Some(backend) = &self.inner.display_backend
-            {
-                backend.release_disabled_displays().map_err(|_| Failure::ApplyFailed)?;
-                self.link_config()
-                    .map_err(|_| Failure::Offline)?
-                    .initialize_displays(backend.displays().map_err(|_| Failure::ApplyFailed)?)
-                    .map_err(|_| Failure::ApplyFailed)?;
-            }
             if persist_owner {
                 item = lock(&self.inner.config).edit_owner(option, expected, owner_patch)?;
             }
-            // Switching the policy on applies the current shared layout's hidden
-            // screens once, through the same writer an accepted layout uses. The
-            // policy is already stored, so that writer reads it as enabled; the
-            // backend keeps the last active screen. Switching off released above.
-            #[cfg(windows)]
-            let policy_apply = if option == dto::LocalOption::DisableHiddenDisplays
-                && bool::read(&patch).map_err(|_| Failure::InvalidValue)?
-            {
-                let layout = self
-                    .link_config()
-                    .map_err(|_| Failure::Offline)?
-                    .applied()
-                    .layout
-                    .clone();
-                self.apply_global_layout_visibility(&layout)
-                    .map_err(|_| Failure::ApplyFailed)
-            } else {
-                Ok(())
-            };
-            #[cfg(not(windows))]
-            let policy_apply: Result<(), Failure> = Ok(());
             let global_apply = global_edits.into_iter().try_for_each(|edit| {
                 self.edit_global_visibility(self.id().into(), edit.screen.as_deref(), edit.hidden)
                     .map_err(|_| Failure::ApplyFailed)
@@ -489,7 +441,7 @@ impl Node {
                 Ok(())
             };
             let owner_changed = field(item.revision())? != expected;
-            let applied = released.and(policy_apply).and(global_apply).and_then(|()| {
+            let applied = released.and(global_apply).and_then(|()| {
                 if owner_changed {
                     self.apply_saved_input_owner(emergency_sequence)
                 } else {
@@ -576,12 +528,7 @@ impl Node {
         } else {
             None
         };
-        if let Some(clip) = self.clipboard() {
-            clip.set_paused(paused);
-        }
-        if let Some(diagnostics) = self.inner.diagnostics.get() {
-            diagnostics.recorder.set_suspended(paused);
-        }
+
         let publication = self.publish_owner_preferences();
         let failure = if applied.cleanup_pending {
             Some(Failure::ApplyFailed)

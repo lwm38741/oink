@@ -64,18 +64,11 @@ pub use game::{GameMode, GameModeStatus};
 pub use game_capture::PointerCaptureObservation;
 pub use local_modes::{SourceDecision, SourceDestination, SourceInput};
 mod button_diagnostics;
-mod dnd;
 mod edge;
-use edge::ExitEdge;
 mod gap;
 mod resistance;
-mod trail;
 mod volume_diagnostics;
 pub use button_diagnostics::{ButtonHold, ButtonRefusal, ButtonSourcePress};
-pub use dnd::{
-    DndCmd, DndEvent, DndIntegrity, DndPreparation, DndSourceEffect, DndTarget, IntegrityOutcome, NativeObservation,
-    PhysicalObservation, RolePartition, SourcePhase,
-};
 use resistance::Resistance;
 pub use volume_diagnostics::{VolumeAction, VolumeDecision, VolumeDestination, VolumeOriginKind};
 
@@ -126,12 +119,6 @@ pub enum DecisionReason {
     UserRequest,
     GapTravel,
     NoTarget,
-}
-/// Optional fixed-size evidence sink. Implementations must never allocate, wait or format here.
-#[derive(Clone, Copy, Debug)]
-pub enum TrailStage {
-    Source,
-    Converted,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct DepartureEvidence<'a> {
@@ -192,16 +179,6 @@ pub trait RoutingDiagnostics: Send + Sync {
     ) {
         self.crossing(layout, epoch, from, delta, local, gap, to, departure);
     }
-    fn trail(
-        &self,
-        _stage: TrailStage,
-        _epoch: u64,
-        _screen: &ScreenId,
-        _anchor: Point,
-        _scale: Point,
-        _state: &crate::control::TrailContinuation,
-    ) {
-    }
     fn decision(
         &self,
         kind: DecisionKind,
@@ -236,34 +213,11 @@ pub enum Output {
     SetMode(CaptureMode),
     /// 焦点回到本机：切回 `Local`，光标出现在 `at`（`InputBackend::restore_local`，由 backend 原子地
     /// 「放光标、切模式、显示」）。与 `SetMode` 共用模式切换的顺序（执行方按产生顺序执行两者）。
-    RestoreLocal {
-        at: Point,
-    },
+    RestoreLocal { at: Point },
     /// 给界面、日志的状态通知。
     Status(StatusEvent),
-    /// 跨设备拖放的平台操作。执行方与注入、模式切换按产生顺序执行，完成后把
-    /// 结果经 [`Router::on_dnd_event`] 交回。
-    Dnd(DndCmd),
-    /// 光标定位拖尾：本机开始 / 停止在本机光标后面绘制拖尾。
-    /// 只在状态变化时输出；执行方自己跟踪本机光标的轨迹（[`Router::local_pointer`]）。
-    CursorTrail {
-        active: bool,
-    },
-    CursorTrailResume(crate::control::TrailContinuation),
-    /// Resume in physical layout space, clipped to the receiving display.
-    /// This is a local rendering action; the network continuation is unchanged.
-    CursorTrailResumeClipped {
-        state: crate::control::TrailContinuation,
-        clip: Rect,
-    },
-    CursorTrailDepart {
-        exit: Point,
-    },
     /// Declare user activity without changing focus or injecting routed input.
-    UserActivity {
-        from: DeviceId,
-        device_name: String,
-    },
+    UserActivity { from: DeviceId, device_name: String },
     /// Physical activity on this device, including input forwarded to a peer.
     LocalUserActivity,
     /// Refresh OS input-idle accounting for one real activity pulse. Never renewed
@@ -474,7 +428,6 @@ pub struct Router {
     game: GameState,
     last_game_status: Option<GameModeStatus>,
     /// 光标定位拖尾：源端的画圈识别与焦点机的绘制状态。
-    trail: trail::TrailState,
     gap: Option<gap::GapTravel>,
     gap_input: gap::GapInput,
     last_user_activity: Option<Micros>,
@@ -546,11 +499,10 @@ pub struct Router {
     // ---- 紧急暂停 ----
     /// 本机因紧急暂停而暂停：触发它的设备。
     emergency: Option<DeviceId>,
-    /// 本机键盘上的 Esc 从何时开始按住（长按触发）。
-    esc_down_at: Option<Micros>,
+
     physical_keys: HashSet<KeyCode>,
     escape_consumed: bool,
-    pause_all_consumed: HashSet<KeyCode>,
+
     volume_exit: Option<Arc<dyn Fn() -> Option<crate::input::VolumeRoute> + Send + Sync>>,
     modifier_release_probe: Option<Arc<dyn Fn(u8) -> u8 + Send + Sync>>,
     volume_press_id: u64,
@@ -560,7 +512,6 @@ pub struct Router {
     local_volume_origin: Option<crate::input::VolumeKeyOrigin>,
     remote_volume_origins: HashMap<DeviceId, (crate::input::VolumeKey, crate::input::VolumeKeyOrigin)>,
     volume_targets: HashMap<(DeviceId, KeyCode), VolumeTarget>,
-    trail_probe: Option<Arc<dyn Fn(Point) -> Option<crate::control::TrailContinuation> + Send + Sync>>,
     /// 全局快捷键：在本机键盘上识别，不论焦点在哪台设备。
     hotkeys: Hotkeys,
     // A consumed DOWN owes an UP even when pause clears ordinary routing holds.
@@ -615,8 +566,7 @@ pub struct Router {
     contacts_observed: bool,
     contacts_healthy: bool,
 
-    // ---- 跨设备拖放 ----
-    dnd: dnd::Dnd,
+    input_time: Micros,
     local_click: local_click::State,
 
     // ---- 对端 ----
@@ -652,7 +602,6 @@ impl Router {
             layout,
             game,
             last_game_status: None,
-            trail: Default::default(),
             gap: None,
             gap_input: Default::default(),
             last_user_activity: None,
@@ -693,10 +642,10 @@ impl Router {
             enter_due: None,
             pending_focus_entry: None,
             emergency: None,
-            esc_down_at: None,
+
             physical_keys: HashSet::new(),
             escape_consumed: false,
-            pause_all_consumed: HashSet::new(),
+
             volume_exit: None,
             modifier_release_probe: None,
             volume_press_id: 0,
@@ -705,7 +654,6 @@ impl Router {
             local_volume_origin: None,
             remote_volume_origins: HashMap::new(),
             volume_targets: HashMap::new(),
-            trail_probe: None,
             hotkeys: Hotkeys::default(),
             consumed_mouse_shortcuts: HashSet::new(),
             mouse_release_actions: HashMap::new(),
@@ -745,7 +693,7 @@ impl Router {
             contacts_received: None,
             contacts_observed: false,
             contacts_healthy: false,
-            dnd: dnd::Dnd::default(),
+            input_time: 0,
             local_click: Default::default(),
             peers: BTreeMap::new(),
             sync_seq: 0,
@@ -774,7 +722,6 @@ impl Router {
 
     pub fn set_settings(&mut self, settings: crate::config::RoutingSettings) {
         self.resistance = None;
-        let dnd_was = self.dnd_enabled();
         self.apply_source_modes(settings.mouse_mode, settings.keyboard_mode);
         self.set_accept_contacts(settings.accept_contacts);
         if self.cfg.settings.mac_scroll_feel != settings.mac_scroll_feel
@@ -798,12 +745,6 @@ impl Router {
         self.publish_lock_escape();
         if preference_changed {
             self.apply_game_preference();
-        }
-        if self.dnd_enabled() != dnd_was {
-            if !self.dnd_enabled() {
-                self.dnd_abort("drag and drop turned off");
-            }
-            self.broadcast_dnd_caps();
         }
     }
 
@@ -1123,7 +1064,6 @@ impl Router {
             self.retire_received_multifinger();
             self.fresh_join = false;
             // 先取消拖拽：下面释放为其他设备按着的按钮时不能把拖拽放到光标下。
-            self.dnd_abort("sharing paused");
             // 焦点在别处：只在本机收回（epoch 不变，不影响其他设备）。
             if self.holder != self.me() {
                 let at = self.exit_point.clone().or_else(|| self.pointer.clone());
@@ -1158,7 +1098,6 @@ impl Router {
         self.set_paused(paused);
         if paused {
             self.release_local_transformed();
-            self.dnd_abort("device paused");
             let origins: std::collections::HashSet<_> =
                 self.held.keys().chain(self.gesture_active.keys()).copied().collect();
             for origin in origins {
@@ -1224,7 +1163,6 @@ impl Router {
             return;
         }
         self.resistance = None;
-        self.dnd_abort("pointer called back to this device");
         let at = self
             .primary_display_center()
             .or_else(|| self.exit_point.clone())
@@ -1262,9 +1200,6 @@ impl Router {
         }
         let own_source =
             self.last_pointer_source == Some(self.me()) || !self.keys.is_empty() || !self.buttons.is_empty();
-        if own_source || self.pointer_in_gap() {
-            self.dnd_abort("local capture desktop unavailable");
-        }
         self.release_local_transformed();
         let keys: Vec<_> = self.keys.drain().collect();
         for (code, targets) in keys {
@@ -1278,12 +1213,10 @@ impl Router {
         self.cancel_local_gesture();
         self.scroll_target = None;
         self.gesture_lock = None;
-        self.esc_down_at = None;
         self.physical_keys.clear();
         self.lock_escape_keys.clear();
         self.publish_lock_escape();
         self.escape_consumed = false;
-        self.pause_all_consumed.clear();
         self.resistance = None;
         if (own_source || self.pointer_in_gap()) && !self.locked() {
             self.return_pointer_home();
@@ -1329,8 +1262,7 @@ impl Router {
             epoch = self.epoch,
             "all displays asleep: returning pointer to source"
         );
-        self.dnd_abort("all displays asleep");
-        self.hand_off(at, self.trail_pointer());
+        self.hand_off(at);
     }
 
     /// 焦点在其他设备上时收回到本机（epoch + 1，通告所有设备），光标出现在 `at`。
@@ -1406,7 +1338,6 @@ impl Router {
         self.end_focus_lock();
         self.fresh_join = false;
         let me = self.me();
-        self.esc_down_at = None;
         // 源端：发往远端的抬起照常发送；本机补按的修饰键抬起；本机放行的键等物理抬起。之后的物理抬起吞掉。
         let keys: Vec<(KeyCode, Vec<Target>)> = self.keys.iter().map(|(k, v)| (*k, v.clone())).collect();
         for (code, ts) in keys {
@@ -1578,7 +1509,6 @@ impl Router {
         // 任何入口都可能改变焦点、按钮、游戏模式或设置：交出输出前统一同步拖尾状态。
         self.gap_sync();
         self.constrain_system_clip_outputs();
-        self.trail_sync();
         std::mem::take(&mut self.out)
     }
 
@@ -1587,10 +1517,7 @@ impl Router {
         if self.fully_paused {
             return self
                 .keyboard
-                .deadline(self.keyboard_disabled() || self.mouse_disabled())
-                .into_iter()
-                .chain(self.emergency_deadline())
-                .min();
+                .deadline(self.keyboard_disabled() || self.mouse_disabled());
         }
         let timeout = self.timeout_us();
         let mut d = self.sync_deadline();
@@ -1604,16 +1531,8 @@ impl Router {
         if let Some(t) = self.unconfirmed_since {
             take(t + timeout);
         }
-        if let Some(t) = self.emergency_deadline() {
-            take(t);
-        }
+
         if let Some(t) = self.caps_press.as_ref().and_then(caps::CapsPress::deadline) {
-            take(t);
-        }
-        if let Some(t) = self.trail_deadline() {
-            take(t);
-        }
-        if let Some(t) = self.dnd_deadline() {
             take(t);
         }
         d
@@ -1657,9 +1576,7 @@ impl Router {
             // replacement path both close a native local physical observation.
             // A remote or crossed press retains its existing source ownership.
             self.physical_keys.remove(&code);
-            self.pause_all_consumed.remove(&code);
             if code == KeyCode::ESCAPE {
-                self.esc_down_at = None;
                 self.escape_consumed = false;
             }
             self.keyboard.retire_modifier(code);
@@ -1669,7 +1586,7 @@ impl Router {
             return disposition;
         }
         self.local_rewrite = None;
-        self.dnd.now = now;
+        self.input_time = now;
         self.enforce_screen_policy();
         let decision_start = self.out.len();
         // Block the source before any local-cursor reveal, portal, gesture or
@@ -1758,9 +1675,6 @@ impl Router {
             InputEvent::TouchpadSample(_) | InputEvent::TouchpadBoundary => Disposition::Pass,
             InputEvent::RawPointerDelta { dx, dy } => self.raw_motion(dx, dy),
             InputEvent::PointerDelta { dx, dy } => {
-                if !self.mouse_local() {
-                    self.trail_motion(dx, dy, now);
-                }
                 self.local_motion(dx, dy, if local_mouse_woke { None } else { ev.cursor }, now)
             }
             InputEvent::Button { button, pressed } => {
@@ -1775,14 +1689,6 @@ impl Router {
                             event_time_us: ev.time_us,
                         }),
                     );
-                }
-                if pressed
-                    && button == MouseButton::Left
-                    && self.holder == self.me()
-                    && let Some(at) = ev.cursor
-                    && let Some(display) = self.displays.iter().find(|d| d.bounds.contains(at))
-                {
-                    self.dnd.press_origin = Some(ScreenPos::new(ScreenId::new(self.me(), &display.key), at));
                 }
                 result
             }
@@ -1841,21 +1747,20 @@ impl Router {
     }
 
     fn receive_message(&mut self, from: DeviceId, msg: Message, now: Micros) {
-        self.dnd.now = now;
+        self.input_time = now;
         if self.fully_paused || from == self.me() {
             return;
         }
         match msg {
             Message::Control(c) => self.on_control(from, c, now),
             Message::Input(i) | Message::TimedInput { input: i, .. } => self.on_input(from, from, 0, i, now),
-            Message::Dnd(d) => self.on_dnd_msg(from, d),
         }
         self.enforce_screen_policy();
     }
 
     /// 定时器：心跳、超时检测、按键重复、滚动手势目标过期。
     pub fn tick(&mut self, now: Micros) {
-        self.dnd.now = now;
+        self.input_time = now;
         self.enforce_screen_policy();
         if self
             .keyboard
@@ -1864,11 +1769,7 @@ impl Router {
         {
             self.release_input_disables();
         }
-        self.dnd_expire();
-        if self.emergency_deadline().is_some_and(|deadline| now >= deadline) {
-            self.esc_down_at = None;
-            self.trigger_emergency();
-        }
+
         if self.fully_paused {
             return;
         }
@@ -1896,11 +1797,6 @@ impl Router {
         }
 
         self.caps_tick(now);
-        self.trail_tick(now);
-    }
-
-    fn emergency_hold_us(&self) -> Micros {
-        u64::from(self.cfg.settings.emergency_hold_ms) * 1000
     }
 
     // ================= 本机事件（源端） =================
@@ -1999,10 +1895,9 @@ impl Router {
                         self.departure_evidence(self.pointer.as_ref().unwrap()),
                     );
                 }
-                self.hand_off(dst, self.trail_pointer());
+                self.hand_off(dst);
                 return Disposition::Swallow;
             }
-            self.dnd_off_edge();
             return Disposition::Pass;
         }
 
@@ -2010,10 +1905,9 @@ impl Router {
         // screen. The legacy edge band below would otherwise hand off one pixel
         // early (or at the inclusive left/top edge), skipping the entire gap.
         // Keep OS cursor tracking above, including completed same-device moves;
-        // held buttons and native drags still take the stitching path below.
+        // held buttons still use the stitching path below.
         if self.gap_allowed() && !self.hidden_entry(me, &cur.screen.display) {
             self.retain_resistance(&cur, me, (dx, dy));
-            self.dnd_off_edge();
             return Disposition::Pass;
         }
         self.retain_resistance(&cur, me, (dx, dy));
@@ -2026,9 +1920,6 @@ impl Router {
             || (dy < 0.0 && c.y < bounds.y + EDGE_UNITS);
         if !at_edge {
             self.button_diagnostics.end_episode();
-            if !self.dnd_follow_edge(me, &cur, (dx, dy)) {
-                self.dnd_off_edge();
-            }
             return Disposition::Pass;
         }
         // Native cursor coordinates already include this frame's on-screen
@@ -2054,19 +1945,10 @@ impl Router {
                 )
             });
         let Some(dst) = self.layout.exit_through_edge(&cur, delta) else {
-            // At a corner, a tangent to the probed edge is also outward at the
-            // perpendicular edge. That wall must not retire the native offer:
-            // unprobing revokes its deferred data, and recovery would require a
-            // new native DragEnter rather than the ongoing DragOver callbacks.
-            if self.dnd_follow_edge(me, &cur, (dx, dy)) {
-                return Disposition::Pass;
-            }
             self.diagnostic(DecisionKind::Refused, DecisionReason::NoTarget, Some(&cur));
-            self.dnd_off_edge();
             return Disposition::Pass;
         };
         if dst.screen.device == me {
-            self.dnd_off_edge();
             // 布局里这条边通往本机的另一块屏幕，而系统排列在这里是墙：把光标放过去（macOS 上是 warp）。
             if self.handoff_blocked() {
                 return Disposition::Pass;
@@ -2078,13 +1960,6 @@ impl Router {
         if !self.input_ready(dst.screen.device) || self.leave_blocked() {
             self.diagnostic(DecisionKind::Refused, self.refusal_reason(), Some(&dst));
             self.resistance = None;
-            if self.handoff_blocked() {
-                // 拖动中推边：有系统拖拽就接住它交过去。
-                let at = cur.local;
-                self.dnd_push(me, &cur, dst, delta, at);
-            } else {
-                self.dnd_off_edge();
-            }
             return Disposition::Pass;
         }
         if !self.push_resistance(me, &cur, prev.as_ref(), &dst, (dx, dy), now) {
@@ -2107,7 +1982,7 @@ impl Router {
                 self.departure_evidence(&cur),
             );
         }
-        self.hand_off(dst, self.trail_pointer());
+        self.hand_off(dst);
         Disposition::Swallow
     }
 
@@ -2118,9 +1993,6 @@ impl Router {
         }
         if pressed {
             // 按钮没有自动重复：已按下的按钮再次按下，说明上一次的抬起丢了（截获中断期间）。
-            if !self.mouse_local() {
-                self.dnd_local_press();
-            }
             // 先按记录的目标补发抬起，再当作新的按下。
             if let Some(old) = self.buttons.remove(&button) {
                 tracing::warn!(?button, ?old, "button pressed again without release: releasing first");
@@ -2128,9 +2000,6 @@ impl Router {
             }
             let t = self.mouse_target();
             self.buttons.insert(button, t);
-            if button == MouseButton::Left && t == Target::Local {
-                self.dnd.press_origin = self.pointer.clone();
-            }
             if let Target::Remote(d) = t {
                 self.send(d, Message::Input(InputMsg::Button { button, pressed }));
                 return Disposition::Swallow;
@@ -2138,14 +2007,6 @@ impl Router {
             Disposition::Pass
         } else {
             self.button_diagnostics.release(self.me(), button);
-            if button == MouseButton::Left {
-                let me = self.me();
-                if self.dnd_original_up(me) {
-                    self.buttons.remove(&button);
-                    return Disposition::Swallow;
-                }
-                self.dnd_left_released(me);
-            }
             match self.buttons.remove(&button) {
                 None => Disposition::Pass,
                 Some(t) => disposition_for(self.release_local_button(button, t)),
@@ -2198,15 +2059,6 @@ impl Router {
                     self.release_local_key(code, ts);
                 }
             }
-            if code == KeyCode::ESCAPE
-                && (self.holder == self.me() || self.dnd_drop_released())
-                && self.dnd_escape(self.cfg.device)
-            {
-                // Consume both edges: before release this cancels the drag;
-                // after release it protects its pending native completion.
-                self.keys.insert(code, vec![Target::Dropped]);
-                return Disposition::Swallow;
-            }
             if let Some(action) = self
                 .hotkeys
                 .matching(code, Mods::held(self.keys.keys().copied()))
@@ -2249,7 +2101,7 @@ impl Router {
             if self
                 .input_transforms
                 .get(&self.me())
-                .is_some_and(|t| t.resolve(device, os.as_str()).keyboard.map(code) == KeyCode::NONE)
+                .is_some_and(|t| t.resolve_ref(device, os.as_str()).keyboard.map(code) == KeyCode::NONE)
                 && !(t == Target::Local
                     && self.cfg.os == Os::MacOS
                     && oink_foundation::input_transform::mac_local_key_hint(code).is_some())
@@ -2475,14 +2327,9 @@ impl Router {
                     }
                 }
             }
-            ControlMsg::CursorTrail { active } => self.trail_msg(from, active),
-            m @ ControlMsg::CursorTrailHandoff { .. } => self.trail_receive(from, m, now),
             // Consumed by the input module's adapter (it becomes the peer's
             // `sharing` flag when the pair attaches); the router itself does not act on it.
-            ControlMsg::InputCapability { .. }
-            | ControlMsg::UnlockQuery { .. }
-            | ControlMsg::UnlockReply { .. }
-            | ControlMsg::SyncUnlock { .. } => {}
+            ControlMsg::InputCapability { .. } => {}
             ControlMsg::Feel { profile } => {
                 if let Some(p) = self.peers.get_mut(&from) {
                     p.feel = profile;
@@ -2513,19 +2360,16 @@ impl Router {
                     && !self.paused;
                 if self.layout.source_requires_target(me) || (!pointer_shortcut && self.hidden_entry(me, &display)) {
                     self.send_focus_state(from);
-                    self.dnd_focus_enter_ignored(from, epoch, "target excluded by layout policy");
                     return;
                 }
                 if self.locked() && !late {
                     self.send_focus_state(from);
-                    self.dnd_focus_enter_ignored(from, epoch, "focus locked");
                     return;
                 }
                 if !self.scope_allows(scope.as_ref(), me) {
                     self.diagnostic_log(line!(), "ignoring FocusEnter from a previous routing instance", epoch);
                     self.diagnostic(DecisionKind::Refused, DecisionReason::PreviousInstance, None);
                     self.on_focus_state(from, epoch, me, scope, now);
-                    self.dnd_focus_enter_ignored(from, epoch, "previous routing session");
                     return;
                 }
                 // 本机已从别的设备的通告得知这次移交、接过了焦点，交出方的 FocusEnter 现在才到：照常进入。
@@ -2553,14 +2397,12 @@ impl Router {
                     }
                     self.diagnostic_log(line!(), "ignoring stale or already known FocusEnter", epoch);
                     self.diagnostic(DecisionKind::Refused, DecisionReason::Stale, None);
-                    self.dnd_focus_enter_ignored(from, epoch, "stale or already known");
                     return;
                 }
                 if self.paused {
                     self.diagnostic_log(line!(), "sharing paused: ignoring FocusEnter", epoch);
                     tracing::info!(?from, "sharing paused: ignoring FocusEnter");
                     self.diagnostic(DecisionKind::Refused, DecisionReason::Paused, None);
-                    self.dnd_focus_enter_ignored(from, epoch, "sharing paused");
                     // 发送方随之把本机当作离线、在它那里收回焦点。
                     self.send_focus_state(from);
                     return;
@@ -2606,9 +2448,7 @@ impl Router {
                 }
                 self.diagnostic_state("entry_applied");
                 self.last_pointer_source = source;
-                self.trail_focus_entered(from, epoch, &at, now);
                 // 带着拖拽进来的：光标放好之后发起本地拖拽。
-                self.dnd_focus_entered(from, epoch, at.local);
             }
             ControlMsg::FocusState {
                 lock_state,
@@ -2982,7 +2822,7 @@ impl Router {
                 );
                 // These are our own deltas sent while a peer still held focus, reflected after
                 // handoff. The local OS now owns our pointer. Replaying an absolute position
-                // derived from them (possibly queued behind Dnd::Begin) rewinds newer local motion.
+                // derived from them rewinds newer local motion.
                 if origin == me && self.holder == me {
                     tracing::debug!(
                         dx,
@@ -3071,7 +2911,7 @@ impl Router {
     /// Remove one path's claim; another path (e.g. a modifier snapshot) can still hold it.
     fn forget_press_route(&mut self, from: DeviceId, origin: DeviceId, item: HeldItem) -> bool {
         let Some(routes) = self.press_routes.get_mut(&(origin, item)) else {
-            return from == origin; // Locally established state, e.g. drag handoff.
+            return from == origin; // Locally established state.
         };
         routes.remove(&from) && routes.is_empty()
     }
@@ -3103,21 +2943,6 @@ impl Router {
         // snapshot can still hold the same key through a healthy source connection.
         if !pressed && self.press_routes.contains_key(&(origin, item)) && !self.forget_press_route(from, origin, item) {
             return;
-        }
-        // Preserve native drag ownership while applying source button transitions.
-        match (item, pressed) {
-            (HeldItem::Button(MouseButton::Left), false) => {
-                if self.dnd_original_up(origin) {
-                    return;
-                }
-                self.dnd_left_released(origin);
-            }
-            (HeldItem::Key(KeyCode::ESCAPE), true)
-                if (self.holder == self.me() || self.dnd_drop_released()) && self.dnd_escape(origin) =>
-            {
-                return;
-            }
-            _ => {}
         }
         if let Some(&dst) = self.forwarded.get(&(origin, item)) {
             if !pressed {
@@ -3303,9 +3128,6 @@ impl Router {
                 InjectEvent::MoveTo { pos: r.to.local }
             };
             self.out.push(Output::Inject(ev));
-            if !self.dnd_follow_edge(origin, &r.to, delta) {
-                self.dnd_off_edge();
-            }
             return;
         }
         if self.leave_blocked() || !self.input_ready(r.to.screen.device) {
@@ -3314,15 +3136,7 @@ impl Router {
             // 当作墙：留在当前屏幕内。
             if let Some(p) = self.clamp_move(&from, dx, dy, origin) {
                 self.out.push(Output::Inject(self.pushed_move(&p, dx, dy, origin)));
-                self.pointer = Some(p.clone());
-                if self.handoff_blocked() {
-                    // 拖动中推边。
-                    if let Some(scale) = self.layout.reference_per_native_unit(&from.screen) {
-                        self.dnd_push(origin, &from, r.to, (dx * gain / scale, dy * gain / scale), p.local);
-                    }
-                } else {
-                    self.dnd_off_edge();
-                }
+                self.pointer = Some(p);
             }
             return;
         }
@@ -3352,11 +3166,7 @@ impl Router {
                 self.departure_evidence(&from),
             );
         }
-        // The native departure position is clamped for freezing. The trail
-        // must retain the full crossing step, including its off-screen part;
-        // clipping only x/y here would turn a shallow diagonal into a kink.
-        let trail_head = Point::new(from.local.x + delta.0, from.local.y + delta.1);
-        self.hand_off(r.to, Some(trail_head));
+        self.hand_off(r.to);
     }
 
     #[allow(clippy::too_many_arguments)] // Scroll fields plus the original source identity.
@@ -3437,12 +3247,7 @@ impl Router {
     fn held_sync(&mut self, from: DeviceId, origin: DeviceId, keys: &[KeyCode], buttons: &[MouseButton]) {
         if let Some(h) = self.held.get(&origin) {
             let stale_keys: Vec<KeyCode> = h.keys.keys().filter(|k| !keys.contains(k)).copied().collect();
-            let mut stale_buttons: Vec<MouseButton> =
-                h.buttons.iter().filter(|b| !buttons.contains(b)).copied().collect();
-            if self.dnd_keep_left(origin, buttons) {
-                // 拖拽刚交到本机，输入源还没改目标。
-                stale_buttons.retain(|b| *b != MouseButton::Left);
-            }
+            let stale_buttons: Vec<MouseButton> = h.buttons.iter().filter(|b| !buttons.contains(b)).copied().collect();
             for k in stale_keys {
                 if self.forget_press_route(from, origin, HeldItem::Key(k)) {
                     tracing::warn!(?origin, "HeldSync: releasing key the source no longer holds");
@@ -3566,6 +3371,12 @@ impl Router {
         }
         if !pressed {
             self.press_routes.remove(&(origin, HeldItem::Key(code)));
+            // The press ledger owns the output until UP, even if preferences
+            // have since changed. Volume routing also has a separate exit.
+            if !code.is_volume() {
+                self.release_mapped_key(origin, code);
+                return;
+            }
         }
         let mapped = self.map_key(origin, code);
         if (pressed && mapped == KeyCode::NONE)
@@ -3608,8 +3419,8 @@ impl Router {
     }
 
     fn target_mapped_key(&mut self, origin: DeviceId, code: KeyCode, mapped: KeyCode, pressed: bool) {
-        let h = self.held.entry(origin).or_default();
         if pressed {
+            let h = self.held.entry(origin).or_default();
             if h.keys.contains_key(&code) {
                 return;
             }
@@ -3624,12 +3435,15 @@ impl Router {
                     .push(Output::Inject(self.native_key_event(origin, mapped, true)));
             }
         } else {
-            let Some(mapped) = h.keys.remove(&code) else {
-                return;
-            };
-            h.repeats.remove(&code);
-            self.release_key_ref(mapped);
+            self.release_mapped_key(origin, code);
         }
+    }
+
+    fn release_mapped_key(&mut self, origin: DeviceId, code: KeyCode) {
+        let Some(h) = self.held.get_mut(&origin) else { return };
+        let Some(mapped) = h.keys.remove(&code) else { return };
+        h.repeats.remove(&code);
+        self.release_key_ref(mapped);
     }
 
     fn target_button(&mut self, origin: DeviceId, button: MouseButton, pressed: bool) {
@@ -3648,13 +3462,10 @@ impl Router {
             if !h.buttons.insert(button) {
                 return;
             }
-            self.button_diagnostics.press(origin, button, self.dnd.now, None);
+            self.button_diagnostics.press(origin, button, self.input_time, None);
             let rc = self.button_refs.entry(button).or_insert(0);
             *rc += 1;
             if *rc == 1 {
-                if button == MouseButton::Left {
-                    self.dnd.press_origin = self.pointer.clone();
-                }
                 self.out
                     .push(Output::Inject(InjectEvent::Button { button, pressed: true }));
             }
@@ -3790,19 +3601,29 @@ impl Router {
     ) {
         self.input_transforms = settings;
     }
-    fn resolved_transform(&self, origin: DeviceId) -> oink_foundation::input_transform::TargetTransform {
+    fn source_transform(&self, origin: DeviceId) -> &oink_foundation::input_transform::InputTransform {
+        use oink_foundation::input_transform::InputTransform;
+        use std::sync::LazyLock;
+        static MAC: LazyLock<InputTransform> = LazyLock::new(|| InputTransform::initial("macos"));
+        static WIN: LazyLock<InputTransform> = LazyLock::new(|| InputTransform::initial("windows"));
+        static OTHER: LazyLock<InputTransform> = LazyLock::new(InputTransform::default);
+        if let Some(configured) = self.input_transforms.get(&origin) {
+            return configured;
+        }
         let source_os = if origin == self.me() {
             self.cfg.os
         } else {
             self.peers.get(&origin).map_or(Os::Other, |p| p.os)
         };
-        self.input_transforms.get(&origin).map_or_else(
-            || {
-                oink_foundation::input_transform::InputTransform::initial(source_os.as_str())
-                    .resolve(self.me(), self.cfg.os.as_str())
-            },
-            |s| s.resolve(self.me(), self.cfg.os.as_str()),
-        )
+        match source_os {
+            Os::MacOS => &MAC,
+            Os::Windows => &WIN,
+            Os::Other => &OTHER,
+        }
+    }
+    fn resolved_transform(&self, origin: DeviceId) -> oink_foundation::input_transform::ResolvedTransform<'_> {
+        self.source_transform(origin)
+            .resolve_ref(self.me(), self.cfg.os.as_str())
     }
     fn map_key(&self, origin: DeviceId, code: KeyCode) -> KeyCode {
         let keyboard = self.resolved_transform(origin).keyboard;
@@ -3825,12 +3646,12 @@ impl Router {
     // ================= 焦点 =================
 
     /// 本机是焦点机，把焦点交给 `dst` 所在的设备，并立即冻结源光标。
-    fn hand_off(&mut self, dst: ScreenPos, trail_head: Option<Point>) {
-        self.hand_off_with_entry(dst, trail_head, false);
+    fn hand_off(&mut self, dst: ScreenPos) {
+        self.hand_off_with_entry(dst, false);
     }
 
     /// `pointer_shortcut` sends the explicit hidden-screen entry (0x1301).
-    pub(super) fn hand_off_with_entry(&mut self, dst: ScreenPos, trail_head: Option<Point>, pointer_shortcut: bool) {
+    pub(super) fn hand_off_with_entry(&mut self, dst: ScreenPos, pointer_shortcut: bool) {
         self.suspend_focus_lock();
         self.diagnostic_state("departing");
         self.diagnostic(DecisionKind::Handoff, DecisionReason::EdgeCrossed, Some(&dst));
@@ -3845,10 +3666,6 @@ impl Router {
         let to = dst.screen.device;
         self.diagnostic_log(line!(), "focus handoff", epoch);
         tracing::info!(epoch, ?to, display = %dst.screen.display, "focus handoff");
-        if let Some(m) = self.take_dnd_enter(to, epoch) {
-            self.send(to, m);
-        }
-        self.trail_handoff(&dst, epoch, trail_head);
         let enter = if pointer_shortcut {
             ControlMsg::MovePointerEnter {
                 epoch,
@@ -3954,9 +3771,6 @@ impl Router {
         }
         if !same_holder && self.layout.contains_device(self.holder) {
             self.last_enabled_focus = Some(self.holder);
-        }
-        if was_holder {
-            self.dnd_focus_left();
         }
         if self.holder != holder {
             self.drop_scroll_remainder();
@@ -4089,7 +3903,6 @@ impl Router {
             let code = KeyCode::keyboard(0xe0 + index);
             self.physical_keys.remove(&code);
             self.lock_escape_keys.remove(&code);
-            self.pause_all_consumed.remove(&code);
             self.keyboard.retire_modifier(code);
             self.gap_input.modifiers.remove(&(self.me(), code));
             if let Some(targets) = self.keys.remove(&code) {
@@ -4153,23 +3966,24 @@ impl Router {
             } else {
                 (holder, self.peers.get(&holder).map_or(Os::Other, |p| p.os))
             };
-            if self
-                .input_transforms
-                .get(&me)
-                .is_some_and(|t| t.resolve(device, os.as_str()).keyboard.map(code) == KeyCode::NONE)
-            {
+            let mapped = self
+                .source_transform(me)
+                .resolve_ref(device, os.as_str())
+                .keyboard
+                .map(code);
+            if mapped == KeyCode::NONE {
                 continue;
             }
             if holder == me {
                 if !ts.contains(&Target::Local) && !ts.contains(&Target::LocalInjected) {
                     self.target_key(me, code, true);
                     self.keys.entry(code).or_default().push(Target::LocalInjected);
-                    menu_key |= opens_menu(code);
+                    menu_key |= opens_menu(mapped);
                 }
             } else if !ts.contains(&Target::Remote(holder)) {
                 self.send(holder, Message::Input(InputMsg::Key { code, pressed: true }));
                 self.keys.entry(code).or_default().push(Target::Remote(holder));
-                menu_key |= opens_menu(code);
+                menu_key |= opens_menu(mapped);
             }
         }
         // 跟过去的 Alt / Win 在新焦点机上没有配上任何普通键：用户在那边直接松开时，Windows 会把它当作单独按了
@@ -4189,14 +4003,24 @@ impl Router {
         let mut local = false;
         let mut remote = BTreeSet::new();
         for (code, ts) in &self.keys {
-            if !opens_menu(*code) {
-                continue;
-            }
             for t in ts {
                 match t {
-                    Target::Local | Target::LocalInjected => local = true,
+                    Target::Local => local |= opens_menu(*code),
+                    Target::LocalInjected => {
+                        local |= self
+                            .held
+                            .get(&self.me())
+                            .and_then(|h| h.keys.get(code))
+                            .is_some_and(|mapped| opens_menu(*mapped));
+                    }
                     Target::Remote(d) => {
-                        remote.insert(*d);
+                        // A local shortcut consumes its ordinary key before
+                        // Windows can see it. Control may now mean Alt or Win.
+                        let os = self.peers.get(d).map_or(Os::Other, |p| p.os);
+                        let keyboard = self.source_transform(self.me()).resolve_ref(*d, os.as_str()).keyboard;
+                        if opens_menu(*code) || opens_menu(keyboard.map(*code)) {
+                            remote.insert(*d);
+                        }
                     }
                     Target::Dropped => {}
                 }
@@ -4251,9 +4075,6 @@ impl Router {
         self.gap_peer_lost(peer);
         self.diagnostic_log(line!(), "peer lost: releasing its keys and buttons", self.epoch);
         tracing::info!(?peer, "peer lost: releasing its keys and buttons");
-        self.trail_peer_lost(peer);
-        // Retire the drag first: releasing its left button here would drop it under the cursor.
-        self.dnd_peer_lost(peer);
         // 目标端：释放它按下的一切，停止重复。
         self.release_origin(peer);
         // The input source may still be online when an intermediate forwarder is lost.
@@ -4401,13 +4222,7 @@ impl Router {
 
     fn handoff_blocked(&self) -> bool {
         self.cfg.settings.button_handoff == ButtonHandoff::Block
-            && (!self.button_refs.is_empty()
-                || self.buttons.values().any(|t| *t == Target::Local)
-                // Native return withholds UP until Resume completes. Its DOWN
-                // still blocks ordinary focus changes and can start a new probe.
-                || self.dnd_returning_left(None)
-                // 正在把拖拽交出去：左键已由平台抬起，但移交要等本机的拖拽结束。
-                || self.dnd_leaving())
+            && (!self.button_refs.is_empty() || self.buttons.values().any(|t| *t == Target::Local))
     }
 
     /// 通往其他设备的边是墙：拖动中（`handoff_blocked`）、锁定当前焦点、共享暂停。
@@ -4634,13 +4449,6 @@ impl Router {
         }
     }
 
-    fn pointer_reference_per_native_unit(&self) -> f64 {
-        match &self.pointer {
-            Some(p) => self.display_reference_per_native_unit(&p.screen.display),
-            None => self.reference_per_native_unit(),
-        }
-    }
-
     /// 被墙挡住的一步：移到 `to`，同时给出这一步没被裁剪时的位移（手部 plane 换成 `to` 所在屏幕的本机单位）。
     fn pushed_move(&self, to: &ScreenPos, dx: f64, dy: f64, source: DeviceId) -> InjectEvent {
         let k = self.display_reference_per_native_unit(&to.screen.display)
@@ -4650,10 +4458,6 @@ impl Router {
             dx: dx / k,
             dy: dy / k,
         }
-    }
-
-    fn exit_normal(&self, from: &ScreenPos, delta: (f64, f64)) -> Option<(f64, f64)> {
-        self.exit_edge(from, delta).map(|edge| edge.normal)
     }
 
     /// 在当前屏幕内移动并裁剪到屏幕边缘（不能移交时用）。

@@ -285,11 +285,10 @@ fn run_checked() -> anyhow::Result<()> {
         input: std::sync::Arc::from(input),
         displays,
         display_backend: Some(std::sync::Arc::from(display)),
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
         // No visible window on the logon desktop.
-        cursor_trail: false,
+        native_surfaces: false,
     };
     let lock = crate::instance::acquire(&options.net.data_dir)?;
     let host = crate::host::AgentHost::start_prelogin(options, lock)?;

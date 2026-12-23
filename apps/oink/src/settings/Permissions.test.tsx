@@ -4,7 +4,6 @@ import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-libra
 import { OinkProvider } from 'oink-ui';
 import { agent } from '../api/store';
 import type { InputSettings } from '../api/types';
-import { api as backend, shell } from '../api/client';
 import { setLanguage } from '../i18n';
 import { SettingsPage, type PermState } from './SettingsPage';
 import type { Platform } from '../window/DesktopWindow';
@@ -14,7 +13,6 @@ beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { value: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   HTMLElement.prototype.scrollTo = () => {};
-  vi.spyOn(backend, 'cacheUsage').mockResolvedValue([]);
 });
 afterEach(cleanup);
 it.each(['en','ja','ko','zh-Hans'])('shows default-on external forwarding only on Windows and searches it in %s', language => {
@@ -98,9 +96,9 @@ it.each(['en','ja','ko','zh-Hans'])('shows default-off Quicker compatibility onl
   expect(sectionsFor('mac').flatMap(section=>section.items).some(item=>item.id==='quickerCompat')).toBe(false);
 });
 const prefs = { prefs: DEFAULT_PREFS, set() {}, canEdit: () => true } as unknown as PrefsApi;
-const initial: Record<PermissionId, PermState> = { accessibility: 'not_granted', input: 'not_granted', network: 'not_required', files: 'unknown', audio: 'not_determined' };
+const initial: Record<PermissionId, PermState> = { accessibility: 'not_granted', input: 'not_granted', network: 'not_required', audio: 'not_determined' };
 function view(perms = initial, query = '', onGrant = vi.fn(), onOpenPermissionSettings?: (id: PermissionId) => void, platform: Platform = 'mac', settings = prefs) {
-  return <OinkProvider defaultMotion="reduced"><SettingsPage open platform={platform} api={settings} capsIme={false} query={query} jump={null} onActive={() => {}} version="test" upgrade={{available:false,next:''}} perms={perms} onGrant={onGrant} onOpenPermissionSettings={onOpenPermissionSettings} onLog={() => {}} onAbout={() => {}} onBlocklist={() => {}}/></OinkProvider>;
+  return <OinkProvider defaultMotion="reduced"><SettingsPage open platform={platform} api={settings} query={query} jump={null} onActive={() => {}} perms={perms} onGrant={onGrant} onOpenPermissionSettings={onOpenPermissionSettings} onLog={() => {}}/></OinkProvider>;
 }
 it.each(['en','ja','ko','zh-Hans'])('keeps touchpad preferences visible and disables unavailable injection in %s', language => {
   setLanguage(language);
@@ -197,41 +195,6 @@ describe('applicable independent permission rows', () => {
     expect(row.querySelector('button')).toBeNull();
     expect(grant).not.toHaveBeenCalled();
   });
-  it.each(['en', 'zh-Hans'] as const)('shows the file recovery fault with a restart instruction in %s', language => {
-    setLanguage(language);
-    const { container } = render(view({ ...initial, files: 'restart_required' }));
-    const row = container.querySelector('[data-item="perm-files"]')!;
-    expect(row.textContent).toContain(language === 'en' ? 'File service is unavailable. Reopen Oink.' : '文件服务不可用，请重新打开 Oink');
-    expect(row.querySelector('button')).toBeNull();
-  });
-  it.each(['mac', 'win'] as const)('opens About from the General View button on %s', platform => {
-    setLanguage('en');
-    const onAbout = vi.fn();
-    const { container } = render(<OinkProvider defaultMotion="reduced"><SettingsPage open platform={platform} api={prefs} capsIme={false} query="" jump={null} onActive={() => {}} version="test" upgrade={{available:false,next:''}} perms={initial} onGrant={() => {}} onLog={() => {}} onAbout={onAbout} onBlocklist={() => {}} /></OinkProvider>);
-    const row = container.querySelector<HTMLElement>('[data-item="about"]')!;
-    fireEvent.click(within(row).getByRole('button', { name: 'View' }));
-    expect(onAbout).toHaveBeenCalledOnce();
-  });
-
-  it.each(['en', 'zh-Hans'] as const)('opens the crash report privacy notice without changing consent in %s', async language => {
-    setLanguage(language);
-    const open = vi.spyOn(shell, 'openUrl').mockResolvedValue();
-    const set = vi.spyOn(prefs, 'set');
-    const { container, rerender } = render(view());
-    for (const editable of [true, false]) {
-      const canEdit = vi.spyOn(prefs, 'canEdit').mockReturnValue(editable);
-      rerender(view());
-      const row = container.querySelector('[data-item="crashReports"]')!;
-      const link = within(row as HTMLElement).getByRole('link', { name: language === 'en' ? 'Privacy policy' : '隐私政策' });
-      expect(link.getAttribute('href')).toBe('https://github.com/oinkvm/oink/blob/main/PRIVACY.md');
-      fireEvent.click(link);
-      await waitFor(() => expect(open).toHaveBeenCalledWith('https://github.com/oinkvm/oink/blob/main/PRIVACY.md'));
-      expect(set).not.toHaveBeenCalled();
-      canEdit.mockRestore();
-    }
-    open.mockRestore();
-    set.mockRestore();
-  });
   it.each([['mac','en'],['mac','zh-Hans'],['win','en'],['win','zh-Hans']] as const)('has no projection preference or search row on %s in %s', (platform,language) => {
     setLanguage(language);
     const {container,rerender}=render(view(initial,'',vi.fn(),undefined,platform));
@@ -249,17 +212,6 @@ describe('applicable independent permission rows', () => {
     const { container } = render(view(initial, '', vi.fn(), undefined, 'win'));
     expect(container.querySelector('[data-section="permissions"]')).toBeNull();
     expect(container.querySelector('[data-item^="perm-"]')).toBeNull();
-  });
-  it.each(['en', 'zh-Hans'] as const)('shares onboarding row and button layout in %s', language => {
-    setLanguage(language);
-    const { container } = render(view({ ...initial, network: 'not_determined', files: 'not_granted' }));
-    const rows = container.querySelectorAll('[data-item^="perm-"]');
-    expect(rows.length).toBe(5);
-    for (const row of rows) {
-      expect(row.classList.contains('permission-row')).toBe(true);
-      const button = row.querySelector('button');
-      expect(button?.classList.contains('permission-button')).toBe(true);
-    }
   });
   it.each(['en', 'zh-Hans'] as const)('omits macOS 14 Local Network from Settings and search in %s', language => {
     setLanguage(language);
@@ -298,65 +250,6 @@ describe('applicable independent permission rows', () => {
 });
 
 
-describe('settings actions', () => {
-  it.each(['en','zh-Hans'] as const)('opens Releases in %s', async language => {
-    setLanguage(language);
-    const open = vi.spyOn(shell, 'openUrl').mockResolvedValue();
-    const { container } = render(view());
-    fireEvent.click(container.querySelector('[data-item="version"] button')!);
-    await waitFor(() => expect(open).toHaveBeenCalledWith('https://github.com/oinkvm/oink/releases'));
-    const input = container.querySelector('[data-item="logMaxMb"] input')!;
-    expect(input.closest('.ok-input')?.textContent).toContain('MB');
-    open.mockRestore();
-  });
-  it.each(['en','zh-Hans'] as const)('opens the diagnostics folder and saves each offered range in %s', async language => {
-    setLanguage(language);
-    const open = vi.spyOn(shell, 'openDiagnosticsFolder').mockResolvedValue();
-    const save = vi.spyOn(backend, 'exportDiagnostics').mockResolvedValue({ path:'bundle.zip',bytes:1,cutoff_complete:true,included_device_count:3,missing_device_count:0 });
-    const { container } = render(view());
-    expect(container.querySelector('[data-item="bundleDir"]')).toBeNull();
-    const row = container.querySelector('[data-item="bundle"]') as HTMLElement;
-    fireEvent.click(within(row).getByRole('button',{name:language==='en'?'Open':'打开'}));
-    expect(open).toHaveBeenCalledOnce();
-    const labels = language==='en'?['Last 30 minutes','Last 2 hours','All']:['最近 30 分钟','最近 2 小时','全部'];
-    for (const [i,range] of [30,120,null].entries()) {
-      const trigger = within(row).getByRole('button',{name:language==='en'?'Save':'保存'});
-      await waitFor(()=>expect((trigger as HTMLButtonElement).disabled).toBe(false));
-      fireEvent.click(trigger);
-      fireEvent.click(await within(document.body).findByRole('menuitem',{name:labels[i]}));
-      await waitFor(()=>expect(save).toHaveBeenLastCalledWith(range));
-      await waitFor(()=>expect((trigger as HTMLButtonElement).disabled).toBe(false));
-    }
-    open.mockRestore();save.mockRestore();
-  });
-});
-
-describe('renamed setting search aliases',()=>{
-  it.each([
-    ['zh-Hans','本机保持屏幕点亮','保持屏幕常亮','音频录制','系统音频录制','诊断包保存位置'],
-    ['en','Keep this screen awake','Keep this screen awake','Audio recording','System Audio Recording','Diagnostics folder'],
-    ['ja','このデバイスの画面をオンのままにする','画面をオンのままにする','システムオーディオ録音','システムオーディオの録音','診断パッケージの保存場所'],
-    ['ko','이 기기의 화면 켜 두기','화면 켜 두기','오디오 녹음','시스템 오디오 녹음','진단 패키지 저장 위치'],
-  ])('finds both old and new names in %s',(language,oldAwake,newAwake,oldAudio,newAudio,folder)=>{
-    setLanguage(language);
-    for(const [id,section,queries] of [['keepAwake','general',[oldAwake,newAwake]],['perm-audio','permissions',[oldAudio,newAudio]],['bundle','diagnostics',[folder]]] as const){
-      for(const query of queries){const found=searchSections('mac',query).get(section);expect(found==='all'||found?.has(id)).toBe(true);}
-    }
-  });
-});
-
-it.each([
-  ['zh-Hans','长按 Esc 5 秒暂停全组共享','暂停全组共享','卸载 Oink…'],
-  ['en','Hold Esc for 5 seconds to pause group sharing','Pause group sharing','Uninstall Oink…'],
-  ['ja','Esc を 5 秒間長押ししてグループ全体の共有を一時停止','グループ全体の共有を一時停止','Oink をアンインストール…'],
-  ['ko','Esc 키를 5초간 길게 눌러 그룹 전체 공유 일시 정지','그룹 전체 공유 일시 정지','Oink 제거…'],
-])('retains complete former names in %s',(lang,esc,pause,uninstall)=>{
-  setLanguage(lang);
-  for(const [query,id,section] of [[esc,'escStop','general'],[pause,'sc-pauseAll','shortcuts'],[uninstall,'uninstall','general']] as const){
-    const found=searchSections('mac',query).get(section);expect(found==='all'||found?.has(id)).toBe(true);
-  }
-});
-
 it.each(['en','ja','ko','zh-Hans'])('finds the localized Mac scroll setting through its keywords in %s',language=>{
   setLanguage(language);
   const item=sectionsFor('win').flatMap(section=>section.items).find(item=>item.id==='macScrollFeel')!;
@@ -374,29 +267,6 @@ it.each(['en','ja','ko','zh-Hans'])('finds the localized Mac scroll setting thro
   expect(found==='all'||found?.has('macScrollFeel')).toBe(true);
 });
 
-it.each(['en','ja','ko','zh-Hans'])('removes format toggles and retains other clipboard settings in %s', language => {
-  setLanguage(language);
-  for (const platform of ['mac', 'win'] as const) {
-    for (const clipSend of [false, true]) {
-      const settings = {...prefs,prefs:{...DEFAULT_PREFS,clipSend}};
-      const {container,unmount}=render(view(initial,'',vi.fn(),undefined,platform,settings));
-      const section = sectionsFor(platform).find(section=>section.id==='clipboard')!;
-      expect(section.items.map(item=>item.id)).toEqual([
-        'clipReceive','clipSend','clipDedupe','receivedFiles','receivedCleanup','cache',
-        ...(platform==='mac'?['removeDsStore']:[]),
-      ]);
-      for (const key of ['clipText','clipRich','clipImage','clipFiles','clipPrivate']) {
-        expect(container.querySelector(`[data-item="${key}"]`)).toBeNull();
-      }
-      for (const key of ['clipReceive','clipSend','clipDedupe',...(platform==='mac'?['removeDsStore']:[])]) {
-        const row=container.querySelector<HTMLElement>(`[data-item="${key}"]`)!;
-        expect((within(row).getByRole('switch') as HTMLInputElement).disabled).toBe(false);
-      }
-      unmount();
-    }
-  }
-});
-
 it.each(['en','ja','ko','zh-Hans'])('finds the localized native gesture child and keeps it Windows-only in %s', language=>{
   setLanguage(language);
   const item=sectionsFor('win').flatMap(s=>s.items).find(i=>i.id==='nativeMultifinger')!;
@@ -411,7 +281,7 @@ it.each(['en','ja','ko','zh-Hans'])('finds the localized native gesture child an
   expect(sectionsFor('mac').flatMap(s=>s.items).some(i=>i.id==='nativeMultifinger')).toBe(false);
 });
 
-it('lists a digit shortcut for self alongside recall, and refreshes live device labels',()=>{
+it('lists a digit shortcut for self without recall, and refreshes live device labels',()=>{
   setLanguage('en');
   const input={hotkeys:[{action:'move_pointer_to',device:'self',keys:['Ctrl','Alt','1'],enabled:true}]} as InputSettings;
   agent.adopt('input',input);
@@ -419,7 +289,7 @@ it('lists a digit shortcut for self alongside recall, and refreshes live device 
   const settings={...prefs,prefs:{...DEFAULT_PREFS,shortcuts:{...DEFAULT_PREFS.shortcuts,'move:self':{on:true,keys:'Control+Alt+1'}}}};
   const {container,rerender}=render(view(initial,'',vi.fn(),undefined,'mac',settings));
   expect(container.querySelector('[data-item="sc-move:self"]')?.textContent).toContain('Move pointer to Test computer');
-  expect(container.querySelector('[data-item="sc-recall"]')).not.toBeNull();
+  expect(container.querySelector('[data-item="sc-recall"]')).toBeNull();
   cards.mockReturnValue({...agent.get(),input,cards:{cards:[{device:'self',name:'Renamed computer'}]} as never});
   rerender(view(initial,'',vi.fn(),undefined,'mac',settings));
   expect(container.querySelector('[data-item="sc-move:self"]')?.textContent).toContain('Move pointer to Renamed computer');

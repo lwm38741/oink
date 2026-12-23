@@ -28,10 +28,7 @@ static NODE: Mutex<Option<Node>> = Mutex::new(None);
 
 pub(crate) fn attach(node: &Node) {
     *NODE.lock().unwrap() = Some(node.clone());
-    crate::update::attach(node);
-    if let Err(error) = crate::paste_file::apply(&node.settings()) {
-        tracing::warn!(%error, "could not apply Paste as File shell integration");
-    }
+
     #[cfg(windows)]
     node.subscribe_views(
         std::sync::Arc::new(|event: &ApiEvent| {
@@ -337,13 +334,10 @@ pub fn reopen() -> ApiResult<()> {
     let node = node()?;
     #[cfg(target_os = "macos")]
     {
-        let prepared = crate::update::prepare_reopen(&node)?;
         let exe = std::env::current_exe().map_err(|e| ApiError::Internal { message: e.to_string() })?;
         launch::reopen_entry(&exe, &oink_foundation::paths::data_dir())
             .map_err(|e| ApiError::Unavailable { message: e.to_string() })?;
-        prepared.shutdown().map_err(|_| ApiError::Unavailable {
-            message: "update drain expired".into(),
-        })?;
+        node.request_stop();
         Ok(())
     }
     #[cfg(windows)]
@@ -368,7 +362,19 @@ pub fn reopen() -> ApiResult<()> {
 /// Quit in order: announce and end subscriptions (the UI side exits), clean up (release
 /// keys, restore the cursor, disconnect every link), delete the IPC info file, exit.
 pub fn quit() {
-    crate::update::request_quit();
+    static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if QUITTING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Ok(node) = node() {
+            if crate::instance::is_ui_running(node.data_dir()) == Some(true) {
+                let _ = crate::ipc::UiControl::request_stop(node.data_dir(), std::time::Duration::from_secs(1));
+            }
+            node.request_stop();
+        }
+        QUITTING.store(false, std::sync::atomic::Ordering::Release);
+    });
 }
 
 /// Hand native window and drag work to the backend's application thread.
@@ -525,10 +531,9 @@ mod startup_tests {
             input: Arc::new(oink_test_support::input::FakeInput::new()),
             displays: vec![],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: false,
+            native_surfaces: false,
         })
         .await
         .unwrap();

@@ -17,7 +17,7 @@ it('updates RTT text, signal bars and accessible labels without rendering the pa
   const cards:DeviceCardsView={schema:1,stream:'s',revision:'1',group:null,generatedAtMs:0,exitVolume:null,emergencyDelivery:null,cards:[card]};
   agent.receive({type:'device_cards',data:cards});
   let renders=0;
-  const d:Device={id:'peer',name:'Peer',os:'win',group:'online',ip:'',port:0,latency:3,lastSeen:null,cursor:'remote',screen:'shared',mouse:'shared',keyboard:'shared',clipboard:'shared',speaker:{mode:'forwarding',volume:100,muted:false},gameMode:null};
+  const d:Device={id:'peer',name:'Peer',os:'win',group:'online',ip:'',port:0,latency:3,lastSeen:null,cursor:'remote',screen:'shared',mouse:'shared',keyboard:'shared',speaker:{mode:'forwarding',volume:100,muted:false},gameMode:null};
   function Page(){useAgent();renders++;return <DeviceItem d={d} now={0} selected={false} collapsed={false} onSelect={()=>{}} onSpeaker={()=>{}}/>;}
   const {container}=render(<OinkProvider><Page/></OinkProvider>);
   const before={renders,volume:volume.mock.calls.length};

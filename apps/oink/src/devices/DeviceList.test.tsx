@@ -12,7 +12,7 @@ beforeAll(()=>{
 afterEach(() => { cleanup(); vi.restoreAllMocks(); setLanguage('en'); });
 const device:Device={
   id:'remote',name:'Remote',os:'win',group:'online',ip:'',port:0,latency:null,lastSeen:null,
-  cursor:'unknown',screen:'unknown',mouse:'unknown',keyboard:'unknown',clipboard:'unknown',
+  cursor:'unknown',screen:'unknown',mouse:'unknown',keyboard:'unknown',
   speaker:{mode:'unknown',volume:0,volumeKnown:false,muted:false},gameMode:null,unknown:true,
 };
 describe('device-owned game badges',()=>{
@@ -85,9 +85,8 @@ describe('unavailable device row',()=>{
     setLanguage(language);
     const {container}=render(<OinkProvider><DeviceItem d={device} now={0} selected={false} collapsed={false} onSelect={()=>{}}/></OinkProvider>);
     const icons=container.querySelectorAll('.dev-ico');
-    expect(icons).toHaveLength(4);
-    expect(icons[3].getAttribute("data-disabled")).toBeNull();
-    for(const icon of Array.from(icons).slice(0,3)) {
+    expect(icons).toHaveLength(3);
+    for(const icon of Array.from(icons)) {
       expect(icon.getAttribute('aria-label')).toContain(language==='en'?'unavailable':'不可用');
       expect(icon.getAttribute('data-tone')).toBe('warn');
       expect(icon.querySelector('[data-badge="warning"]')).not.toBeNull();
@@ -119,8 +118,8 @@ describe('offline device row', () => {
     render(<OinkProvider defaultMotion="reduced"><SideContextMenu
       devices={[{...device, group:'offline', lastSeen:now - 3_600_000}]} requests={[]} nearby={[]}
       onShare={noop} onGameMode={noop} onPause={noop} onLeave={noop} onEditAddress={noop}
-      onShowWindow={noop} onAbout={noop} onQuit={noop} onSpeaker={noop} onHideScreen={noop} onScreensHidden={hide}
-      onAccept={noop} onReject={noop} onPair={noop} onBlock={noop}
+      onShowWindow={noop} onQuit={noop} onSpeaker={noop} onScreensHidden={hide}
+      onAccept={noop} onReject={noop} onPair={noop}
     ><button data-ctx="device:remote">Open device menu</button></SideContextMenu></OinkProvider>);
     fireEvent.contextMenu(screen.getByRole('button', {name:'Open device menu'}));
     expect(await screen.findByRole('menuitem', {name:language === 'en' ? 'Edit IP' : '编辑 IP'})).toBeTruthy();
@@ -237,12 +236,11 @@ describe('microphone controls and explicit volume expansion',()=>{
     rerender(row(false));
     expect(container.querySelectorAll('.dev__vol[data-open]')).toHaveLength(0);
   });
-  it.each(['receiver','muted','unavailable'] as const)('routes %s microphone clicks without opening volume',mode=>{
+  it.each(['receiver','muted','unavailable'] as const)('omits the %s microphone shortcut without opening volume',mode=>{
     const action=vi.fn();
     const {container}=render(<OinkProvider><DeviceItem d={{...source,group:mode==='unavailable'?'self':'online',microphone:{...source.microphone!,mode}}} now={0} selected collapsed={false} onSelect={()=>{}} onMicrophone={action}/></OinkProvider>);
-    const mic=screen.getByRole('button',{name:/Microphone:/});
-    fireEvent.click(mic,{detail:1});
-    expect(action).toHaveBeenCalledWith(mode==='receiver'?'local':'receive');
+    expect(screen.queryByRole('button',{name:/Microphone:/})).toBeNull();
+    expect(action).not.toHaveBeenCalled();
     expect(container.querySelectorAll('.dev__vol[data-open]')).toHaveLength(0);
   });
 });
@@ -298,23 +296,13 @@ describe('immediate audio status actions', () => {
       expect(muteFirst?mute:toggle).toHaveBeenCalledTimes(muteFirst?2:4);
     } finally { vi.useRealTimers(); }
   });
-  it.each(['idle','receiver','muted','source','unavailable'] as const)('microphone %s: no delay, no extra toggle, Shift+Enter parity',mode=>{
-    vi.useFakeTimers();
-    try {
-      const action=vi.fn();
-      render(<OinkProvider><DeviceItem d={{...device,group:mode==='unavailable'?'self':'online',microphone:{mode,volume:100,muted:mode==='muted',permissionGranted:true,virtualReady:mode!=='unavailable',canSetVolume:mode==='source'}}} now={0} selected collapsed={false} onSelect={()=>{}} onMicrophone={action}/></OinkProvider>);
-      const icon=document.querySelectorAll('.dev-ico')[3];
-      fireEvent.click(icon,{detail:1});
-      const first=mode==='source'?{type:'mute'}:mode==='unavailable'||mode==='muted'?'receive':'local';
-      const second=mode==='source'?'local':'shared';
-      expect(action.mock.calls).toEqual([[first]]);
-      fireEvent.click(icon,{detail:2});
-      fireEvent.doubleClick(icon,{detail:2});
-      expect(action.mock.calls).toEqual([[first],[second]]);
-      fireEvent.keyDown(icon,{key:'Enter',shiftKey:true});
-      expect(action).toHaveBeenCalledTimes(3);
-      expect(action.mock.calls.at(-1)).toEqual([second]);
-    } finally { vi.useRealTimers(); }
+  it.each(['idle','receiver','muted','source','unavailable'] as const)('microphone %s cannot intercept speaker actions',mode=>{
+    const action=vi.fn(), speaker=vi.fn();
+    const {container}=render(<OinkProvider><DeviceItem d={{...device,speaker:{mode:'exit',volume:50,muted:false},microphone:{mode,volume:100,muted:false,permissionGranted:true,virtualReady:mode!=='unavailable',canSetVolume:mode==='source'}}} now={0} selected collapsed={false} onSelect={()=>{}} onMicrophone={action} onSpeaker={speaker}/></OinkProvider>);
+    expect(container.querySelector('.dev-ico[data-glyph="microphone"]')).toBeNull();
+    fireEvent.click(container.querySelector('.dev-ico[data-glyph="speaker"]')!);
+    expect(speaker).toHaveBeenCalledExactlyOnceWith({type:'mute'});
+    expect(action).not.toHaveBeenCalled();
   });
   it.each(['en','zh-Hans','ja','ko'] as const)('tooltips describe both actions in %s',async language=>{
     setLanguage(language);

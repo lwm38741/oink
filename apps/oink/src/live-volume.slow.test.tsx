@@ -4,12 +4,9 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { agent } from './api/store';
 import type { DeviceCardsView } from './api/cards';
-import { layoutProfilesFixtureSnapshot } from './api/layoutProfiles.fixture';
-import { profileHarness } from './arrange/profileHarness';
 import { setLanguage } from './i18n';
 
 const backend = vi.hoisted(() => ({
-  harness: null as null | ReturnType<typeof import('./arrange/profileHarness').profileHarness>,
   exit: [] as { versionToken: string; volumePercent: number; muted: boolean }[],
   owner: null as null | ((volume: number, muted: boolean) => void),
 }));
@@ -18,6 +15,8 @@ vi.mock('./api/transport', async original => ({
   ...await original<typeof import('./api/transport')>(),
   transport: {
     call: async (request: { method: string; params?: Record<string, unknown> }) => {
+      // A control receipt triggers a real card refresh. Return the owner's newest revision.
+      if (request.method === 'device_cards') return agent.get().cards;
       if (request.method === 'set_exit_volume') {
         const p = request.params as { requestId: string; versionToken: string; volumePercent: number; muted: boolean };
         backend.exit.push({ versionToken: p.versionToken, volumePercent: p.volumePercent, muted: p.muted });
@@ -25,7 +24,7 @@ vi.mock('./api/transport', async original => ({
         queueMicrotask(() => backend.owner!(p.volumePercent, p.muted));
         return { type: 'device_control_completed', data: { requestId: p.requestId, result: { outcome: 'applied' } } };
       }
-      return backend.harness!.call(request);
+      return null;
     },
     shell: async () => null,
     onEvent: async () => () => {},
@@ -42,9 +41,9 @@ function cards(revision: number, volumePercent: number, muted = false): DeviceCa
     cards: [{
       device: A, name: 'Alpha', os: 'macos', logo: 'macos', isSelf: true, section: 'this_device', lastSeenMs: null, pause: null, connection: { kind: 'self' },
       status: {
-        actions: { screenShared: action, screenLocal: action, mouseShared: action, mouseLocal: action, keyboardShared: action, keyboardLocal: action, keyboardDisabled: action, keyboardEnabled: action, clipboardShared: action, clipboardLocal: action, forwardingEnabled: action, forwardingDisabled: action },
+        actions: { screenShared: action, screenLocal: action, mouseShared: action, mouseLocal: action, keyboardShared: action, keyboardLocal: action, keyboardDisabled: action, keyboardEnabled: action,   forwardingEnabled: action, forwardingDisabled: action },
         cursor: { icon: 'local', focusDevice: A, focusName: 'Alpha', lockedDevice: null, context: 'group' },
-        screen: resource, mouse: resource, keyboard: { ...resource, disabled: false }, clipboard: resource,
+        screen: resource, mouse: resource, keyboard: { ...resource, disabled: false },
         speaker: { ...resource, configuredMode: 'receiver', icon: 'exit', makeExitAction: action, forwardingControlsToken: null, forwardingEnabled: null, activity: 'playing', receiverDevice: A, receiverName: 'Alpha', activeSources: 1, receiveReady: true, forwarding: null },
         game: { preference: 'auto', active: false, detected: false, actions: { auto: action, on: action, off: action } },
       },
@@ -66,10 +65,8 @@ beforeEach(() => {
   agent.adopt('cards', cards(revision, 40));
   backend.exit = [];
   backend.owner = (volume, muted) => agent.adopt('cards', cards(++revision, volume, muted));
-  backend.harness = profileHarness({ snapshot: layoutProfilesFixtureSnapshot() });
-  agent.adopt('layout', backend.harness.fixture.layout());
 });
-afterEach(() => { backend.harness?.stop(); cleanup(); agent.reset(); vi.useRealTimers(); });
+afterEach(() => {  cleanup(); agent.reset(); vi.useRealTimers(); });
 
 it('sets the exit volume while dragging, coalesced, and lands the release value', async () => {
   const { container } = render(<App/>);

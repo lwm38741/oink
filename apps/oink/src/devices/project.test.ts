@@ -16,9 +16,9 @@ const resource = (): ResourceCard<SharingMode> => ({configuredMode:'shared',icon
 const card = (): DeviceCard => ({
   device:'2'.repeat(64),name:'Remote device',os:'windows',logo:'windows10',isSelf:false,section:'online',lastSeenMs:null,
   connection:{kind:'online',signal:{kind:'unknown',rttMs:null,bars:0,colour:'grey'}},pause:null,status:{
-    actions:{screenShared:unavailable,screenLocal:unavailable,mouseShared:unavailable,mouseLocal:unavailable,keyboardShared:unavailable,keyboardLocal:unavailable,keyboardDisabled:unavailable,keyboardEnabled:unavailable,clipboardShared:unavailable,clipboardLocal:unavailable,forwardingEnabled:unavailable,forwardingDisabled:unavailable},
+    actions:{screenShared:unavailable,screenLocal:unavailable,mouseShared:unavailable,mouseLocal:unavailable,keyboardShared:unavailable,keyboardLocal:unavailable,keyboardDisabled:unavailable,keyboardEnabled:unavailable,forwardingEnabled:unavailable,forwardingDisabled:unavailable},
     cursor:{icon:'unknown',focusDevice:null,focusName:null,lockedDevice:null,context:'unknown'},
-    screen:resource(),mouse:resource(),keyboard:{...resource(),disabled:false},clipboard:resource(),
+    screen:resource(),mouse:resource(),keyboard:{...resource(),disabled:false},
     speaker:{...resource(),configuredMode:null,icon:'unknown',makeExitAction:unavailable,forwardingControlsToken:null,localOutput:null,forwardingEnabled:null,activity:'unknown',receiverDevice:null,receiverName:null,activeSources:null,receiveReady:null,forwarding:null},
     game:{preference:null,active:null,detected:null,actions:{auto:unavailable,on:unavailable,off:unavailable}},
   },
@@ -169,8 +169,8 @@ describe('unavailable resource presentation',()=>{
     setLanguage(language);
     const missing=card();missing.status=null;
     const state=indicators(presentCards(view(missing),[])[0]);
-    expect(state).toHaveLength(4);
-    expect(state[3]).toMatchObject({glyph:"microphone",tone:"muted",badge:"mute"});
+    expect(state).toHaveLength(3);
+    expect(state.map(i=>i.glyph)).toEqual(["mouse","keyboard","speaker"]);
     for(const indicator of state.slice(0,3)) {
       expect(indicator.tone).toBe('warn');
       expect(indicator.badge).toBe('warning');
@@ -289,17 +289,14 @@ it('projects microphone faults and keeps internal capture/consumer activity out 
   };
   let projected = presentCards(view(owner),[])[0];
   expect(projected.microphone).toMatchObject({captureActive:false,consumerActive:false,fault:{code:'backend_failed'}});
-  expect(indicators(projected)[3]).toMatchObject({tone:'warn',badge:'warning'});
-  owner.status!.microphone!.fault = null;
-  projected = presentCards(view(owner),[])[0];
-  expect(indicators(projected)[3].label).toBe('麦克风：发送');
-  owner.status!.microphone!.captureActive = true;
-  projected = presentCards(view(owner),[])[0];
-  expect(indicators(projected)[3].label).toContain('发送');
-  owner.status!.microphone!.mode = 'receiver';
-  owner.status!.microphone!.captureActive = false;
-  projected = presentCards(view(owner),[])[0];
-  expect(indicators(projected)[3].label).toBe('麦克风：接收');
+  const status = indicators(projected);
+  expect(status.map(i=>i.glyph)).toEqual(['mouse','keyboard','speaker']);
+  for(const mode of ['source','receiver'] as const){
+    Object.assign(owner.status!.microphone!,{fault:null,mode,captureActive:mode==='source'});
+    projected = presentCards(view(owner),[])[0];
+    expect(projected.microphone).toMatchObject({mode,captureActive:mode==='source'});
+    expect(indicators(projected)).toEqual(status);
+  }
 });
 
 it.each(['preparing','sound_sleep','sleeping','paused'] as const)('speaker %s is an internal state: role badge and forwarding text stay', activity => {

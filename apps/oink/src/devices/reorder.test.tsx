@@ -8,7 +8,6 @@ import { DeviceList } from './DeviceList';
 import { applyPlacement, placementFor, slotAt, stepPlacement } from './reorder';
 import type { DeviceCardsView } from '../api/cards';
 import type { Device } from './types';
-import { DEFAULT_SHORTCUTS, SHORTCUTS, shortcutId } from '../settings/Shortcuts';
 
 beforeAll(() => {
     Object.defineProperty(window, 'matchMedia', { value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
@@ -52,7 +51,7 @@ describe('online order math', () => {
 
 const device = (id: string, group: Device['group']): Device => ({
     id, name: id.toUpperCase(), os: 'win', group, ip: '', port: 0, latency: null, lastSeen: null,
-    cursor: 'remote', screen: 'shared', mouse: 'shared', keyboard: 'shared', clipboard: 'shared',
+    cursor: 'remote', screen: 'shared', mouse: 'shared', keyboard: 'shared',
     speaker: { mode: 'unused', volume: 0, muted: false }, gameMode: null,
 });
 const devices = [device('me', 'self'), device('a', 'online'), device('b', 'online'), device('c', 'online'), device('off', 'offline')];
@@ -146,20 +145,5 @@ describe('online list press-and-drag', () => {
         const next = [devices[0], devices[3], devices[1], devices[2], devices[4]];
         rerender(<OinkProvider><DeviceList devices={next} selectedId={null} onSelect={() => {}} collapsed={false} now={0} onReorder={() => {}}/></OinkProvider>);
         expect(order(rowsIn('online'))).toEqual(['c', 'a', 'b']);
-    });
-});
-
-describe('switch pointer position shortcut', () => {
-    it('is listed, defaults off on Ctrl+Option/Alt+N and maps to the backend action', () => {
-        setLanguage('en');
-        expect(SHORTCUTS.find(s => s.id === 'pointerNext')?.label).toBe('Switch pointer position');
-        expect(DEFAULT_SHORTCUTS.pointerNext).toEqual({ on: false, keys: 'Control+Alt+N' });
-        const ids = SHORTCUTS.map(s => s.id);
-        expect(ids.indexOf('pointerNext')).toBe(ids.indexOf('game') + 1);
-        expect(shortcutId({ action: 'move_pointer_next', enabled: false, keys: ['Ctrl', 'Alt', 'N'] })).toBe('pointerNext');
-        for (const [lang, label] of [['zh-Hans', '切换指针位置'], ['ja', 'ポインタ位置を切り替え'], ['ko', '포인터 위치 전환']]) {
-            setLanguage(lang);
-            expect(SHORTCUTS.find(s => s.id === 'pointerNext')?.label).toBe(label);
-        }
     });
 });

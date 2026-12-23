@@ -21,7 +21,6 @@ use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CALayer, CATransaction};
 
 use super::Frame;
-use crate::diagnostics::{Event as DiagnosticEvent, Health};
 
 define_class!(
     #[unsafe(super(NSPanel))]
@@ -45,7 +44,6 @@ struct Window {
 }
 struct Ui {
     reported_visibility: Option<(usize, usize)>,
-    owner: u64,
     desired: usize,
     generation: u64,
     windows: Vec<Window>,
@@ -58,16 +56,14 @@ struct Update {
     frames: Vec<Frame>,
 }
 pub(super) struct Backend {
-    health: Arc<Health>,
     generation: u64,
     slot: Arc<Mutex<Option<Update>>>,
     posted: Arc<AtomicBool>,
 }
 
 impl Backend {
-    pub(super) fn new(health: Arc<Health>) -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         Some(Self {
-            health,
             generation: GENERATION.fetch_add(1, Ordering::AcqRel) + 1,
             slot: Arc::new(Mutex::new(None)),
             posted: Arc::new(AtomicBool::new(false)),
@@ -79,24 +75,15 @@ impl Backend {
             return;
         }
         let (slot, posted, generation) = (self.slot.clone(), self.posted.clone(), self.generation);
-        let health = self.health.clone();
-        let ticket = health.ticket();
         on_main(move || {
-            ticket.start();
             posted.store(false, Ordering::Release);
             let Some(mtm) = MainThreadMarker::new() else { return };
             if GENERATION.load(Ordering::Acquire) != generation {
-                health.event(DiagnosticEvent::StaleGeneration, generation);
                 return;
             }
             let update = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if update.is_none() {
-                health.event(DiagnosticEvent::EmptyWake, 0);
-            }
-            // Observe the existing empty-wake behaviour; do not repair it here.
             let update = update.unwrap_or_default();
-            apply(mtm, generation, health.id, update.frames);
-            health.applied();
+            apply(mtm, generation, update.frames);
         });
     }
     pub(super) fn hide(&mut self) {
@@ -146,7 +133,7 @@ fn make_window(mtm: MainThreadMarker) -> Window {
     Window { panel, layer }
 }
 
-fn apply(mtm: MainThreadMarker, generation: u64, owner: u64, frames: Vec<Frame>) {
+fn apply(mtm: MainThreadMarker, generation: u64, frames: Vec<Frame>) {
     let _ = NSApplication::sharedApplication(mtm);
     let primary_h = NSScreen::screens(mtm)
         .firstObject()
@@ -162,7 +149,6 @@ fn apply(mtm: MainThreadMarker, generation: u64, owner: u64, frames: Vec<Frame>)
             }
             *ui = Some(Ui {
                 reported_visibility: None,
-                owner,
                 desired: 0,
                 generation,
                 windows: Vec::new(),
@@ -255,30 +241,6 @@ fn on_main(f: impl FnOnce() + Send + 'static) {
     let job: Box<Job> = Box::new(Box::new(f));
     // SAFETY: process-lifetime main queue; trampoline consumes the context.
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(job).cast(), trampoline) };
-}
-
-// Passive diagnostic sampling must also run when identical views skip present.
-pub(crate) fn diagnose(health: &Health, mtm: MainThreadMarker) {
-    UI.with(|slot| {
-        let ui = slot.borrow();
-        let panels: Vec<_> = ui
-            .as_ref()
-            .into_iter()
-            .flat_map(|u| {
-                u.windows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, w)| (&*w.panel as &NSPanel, i < u.desired, !w.layer.isHidden()))
-            })
-            .collect();
-        crate::diagnostics::macos::visibility(
-            health,
-            ui.as_ref().map_or(0, |u| u.owner),
-            ui.as_ref().map_or(0, |u| u.generation),
-            panels,
-            mtm,
-        );
-    });
 }
 
 // AppKit desktop coordinates are UI points; Retina density is applied separately.

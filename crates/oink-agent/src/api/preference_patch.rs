@@ -75,16 +75,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = AgentConfig::load_from(dir.path()).unwrap();
         let owner = config.owner().clone();
-        let patch: PreferencePatch<UiPreferences> = serde_json::from_value(json!({"confirm_quit":true})).unwrap();
+        let patch: PreferencePatch<UiPreferences> = serde_json::from_value(json!({"show_status_icon":true})).unwrap();
         let applied = patch.apply(&UiPreferences::from(&config.settings)).unwrap();
         config.update_local(&patch.value(), |s| applied.apply(s)).unwrap();
         let raw: Value = serde_json::from_slice(&std::fs::read(config.settings_path()).unwrap()).unwrap();
-        assert_eq!(raw["local"], json!({"confirm_quit":true}));
+        assert_eq!(raw["local"], json!({"show_status_icon":true}));
         assert_eq!(*config.owner(), owner);
-        assert!(AgentConfig::load_from(dir.path()).unwrap().settings.confirm_quit);
+        assert!(AgentConfig::load_from(dir.path()).unwrap().settings.show_status_icon);
     }
     #[test]
-    fn nullable_audio_value_and_nested_patch_preserve_other_fields() {
+    fn nullable_audio_value_preserves_other_fields() {
         let audio = oink_audio::Settings {
             receive_output: Some("output".into()),
             ..Default::default()
@@ -94,50 +94,13 @@ mod tests {
         let applied = patch.apply(&audio).unwrap();
         assert_eq!(applied.receive_output, None);
         assert_eq!(applied.keep_local_playback, audio.keep_local_playback);
-        let current = UiPreferences::from(&crate::config::Settings::default());
-        let patch: PreferencePatch<UiPreferences> =
-            serde_json::from_value(json!({"theme_accent":{"dark":"#112233"}})).unwrap();
-        let applied = patch.apply(&current).unwrap();
-        assert_eq!(applied.theme_accent.light, current.theme_accent.light);
-        assert_eq!(applied.theme_accent.dark.as_str(), "#112233");
-    }
-    #[test]
-    fn clipboard_ipc_keeps_format_fields_true_and_never_stores_received_values() {
-        use crate::api::ClipboardSettings;
-        let patch: PreferencePatch<ClipboardSettings> = serde_json::from_value(json!({
-            "text":false,"rich_text":false,"images":false,"files":false,"custom":false,
-            "receive":false,"remove_ds_store":false
-        }))
-        .unwrap();
-        let applied = patch.apply(&ClipboardSettings::default()).unwrap();
-        assert_eq!(
-            serde_json::to_value(applied).unwrap(),
-            json!({
-                "receive":false,"send":true,"remove_ds_store":false,"dedupe":true,
-                "text":true,"rich_text":true,"images":true,"files":true,"custom":true
-            })
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        config
-            .update_local(&json!({"clipboard":patch.value()}), |settings| {
-                settings.clipboard = Some(applied.into());
-            })
-            .unwrap();
-        let raw: Value = serde_json::from_slice(&std::fs::read(config.settings_path()).unwrap()).unwrap();
-        assert_eq!(
-            raw["local"]["clipboard"],
-            json!({"receive":false,"remove_ds_store":false})
-        );
-        let local = AgentConfig::load_from(dir.path()).unwrap().settings.clipboard.unwrap();
-        assert_eq!(ClipboardSettings::from(local), applied);
     }
 
     #[test]
     fn invalid_and_unknown_supplied_fields_are_rejected() {
         let current = UiPreferences::from(&crate::config::Settings::default());
         for value in [
-            json!({"confirm_quit":null}),
+            json!({"show_status_icon":null}),
             json!({"log_max_mb":0}),
             json!({"future":true}),
             json!({"layout_projection_enabled":false}),

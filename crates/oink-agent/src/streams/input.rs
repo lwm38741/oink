@@ -1,6 +1,6 @@
 //! Input module: ordinary-pool stream management for I0 and I1.
 //!
-//! I0 carries input, focus (with hand-off notices) and drag-and-drop control, which need
+//! I0 carries input and focus (with hand-off notices), which need
 //! one order. Two rules beyond the shared machine:
 //!
 //! 1. **The pair.** Each end manages only the I0 it writes. It reopens it for exactly
@@ -19,7 +19,7 @@
 //! happen on the input thread, in the adapter ([`RouterAdapter`]).
 use oink_foundation::{DeviceId, input::FeelProfile};
 use oink_protocol::frame::StreamKind;
-use oink_routing::{Packet as Message, control::ControlMsg, dnd::DndMsg};
+use oink_routing::{Packet as Message, control::ControlMsg};
 
 pub(crate) mod wire;
 
@@ -27,8 +27,8 @@ pub const KINDS: &[StreamKind] = &[StreamKind::Input];
 
 /// The opening state of I0, in this order; reading the last one ends the opening.
 /// 1 `ControlMsg::InputCapability`, 2 `ControlMsg::Feel`, 3 `ControlMsg::FocusState`,
-/// 4 `ControlMsg::GameMode`, 5 `DndMsg::Caps`.
-pub const OPENING_MESSAGES: usize = 5;
+/// 4 `ControlMsg::GameMode`.
+pub const OPENING_MESSAGES: usize = 4;
 
 // C0 authentication is already complete; allow three seconds for the small I0
 // opening under load, then recover before a stuck link becomes a lasting outage.
@@ -48,8 +48,6 @@ pub struct ReceiveState {
     pub focus: Option<ControlMsg>,
     /// Newest `ControlMsg::GameMode`.
     pub game_mode: Option<ControlMsg>,
-    /// Newest `DndMsg::Caps`.
-    pub dnd_caps: Option<DndMsg>,
 }
 
 impl ReceiveState {
@@ -59,7 +57,6 @@ impl ReceiveState {
             && self.feel.is_some()
             && self.focus.is_some()
             && (!admission.relative() || self.game_mode.is_some())
-            && (!admission.drag() || self.dnd_caps.is_some())
     }
 }
 
@@ -93,7 +90,6 @@ impl ReceiveState {
             Message::Control(ControlMsg::Feel { profile }) => self.feel = Some(profile.clone()),
             Message::Control(m @ ControlMsg::FocusState { .. }) => self.focus = Some(m.clone()),
             Message::Control(m @ ControlMsg::GameMode { .. }) => self.game_mode = Some(m.clone()),
-            Message::Dnd(m @ DndMsg::Caps { .. }) => self.dnd_caps = Some(m.clone()),
             _ => {}
         }
     }
@@ -157,13 +153,12 @@ impl RouterAdapter for Adapter {
         else {
             return;
         };
-        let enabled = admission.drag() && matches!(state.dnd_caps, Some(DndMsg::Caps { enabled: true }));
         self.router.set_peer_os(peer, peer_os, self.now);
         if !self.router.attach_input(
             admission.boot,
             *instance,
             state.controllable == Some(true),
-            enabled,
+            false,
             state.feel.clone().expect("complete opening"),
             self.now,
         ) {
@@ -827,7 +822,6 @@ mod tests {
                         "oink.low/1",
                         "oink.input/1",
                         "oink.input.relative/1",
-                        "oink.drag/1",
                     ]
                     .into_iter()
                     .map(str::to_owned),
@@ -877,7 +871,7 @@ mod tests {
         })
     }
     #[test]
-    fn five_opening_records_are_read_only_and_have_fixed_order() {
+    fn four_opening_records_are_read_only_and_have_fixed_order() {
         let mut a = adapter();
         a.router_mut().drain_outputs();
         let messages = a.opening_state(false);
@@ -894,14 +888,13 @@ mod tests {
             Message::Control(ControlMsg::FocusState { session: Some(_), .. })
         ));
         assert!(matches!(messages[3], Message::Control(ControlMsg::GameMode { .. })));
-        assert!(matches!(messages[4], Message::Dnd(DndMsg::Caps { .. })));
         assert!(a.router_mut().drain_outputs().is_empty());
         let mut state = ReceiveState::default();
-        for message in &messages[..4] {
+        for message in &messages[..3] {
             state.record(message);
             assert!(!state.opening_read(&admission(PEER)));
         }
-        state.record(&messages[4]);
+        state.record(&messages[3]);
         assert!(state.opening_read(&admission(PEER)));
     }
     #[test]
@@ -993,20 +986,12 @@ mod tests {
             ..Default::default()
         };
         a.router_mut().set_local_feel(feel.clone());
-        a.router_mut().set_dnd_available(true);
         a.router_mut().drain_outputs();
         let recorded = a.receive_state(PEER).unwrap().clone();
         a.attach(&admission(PEER), &recorded, Os::Windows);
         assert_eq!(a.receive_state(PEER).unwrap().focus, state.focus);
         let outputs = a.router_mut().drain_outputs();
         assert!(outputs.iter().any(|o| matches!(o, Output::Send { msg: Message::Control(ControlMsg::Feel { profile }), .. } if profile == &feel)));
-        assert!(outputs.iter().any(|o| matches!(
-            o,
-            Output::Send {
-                msg: Message::Dnd(DndMsg::Caps { enabled: true }),
-                ..
-            }
-        )));
     }
     #[test]
     fn cannot_be_controlled_keeps_pair_and_group_pause_changes_router_instance() {
@@ -1066,7 +1051,6 @@ mod os_tests {
                             "oink.low/1",
                             "oink.clipboard/1",
                             "oink.input.relative/1",
-                            "oink.drag/1",
                             "oink.input.touchpad-options/1",
                         ]
                         .into_iter()
@@ -1202,7 +1186,7 @@ mod wait_tests {
             peer,
             inbound,
             outbound: Some(stream(1)),
-            opening_received: 5,
+            opening_received: 4,
             releasing: false,
             attached: true,
             online: true,
@@ -1258,7 +1242,7 @@ mod wait_tests {
             peer,
             inbound: None,
             outbound: None,
-            opening_received: 5,
+            opening_received: 4,
             releasing: false,
             attached: true,
             online: false,

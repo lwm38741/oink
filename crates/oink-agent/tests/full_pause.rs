@@ -19,10 +19,9 @@ async fn start(dir: &std::path::Path, input: &FakeInput) -> Node {
         input: Arc::new(input.clone()),
         displays: vec![],
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        cursor_trail: false,
+        native_surfaces: false,
     })
     .await
     .unwrap()
@@ -84,15 +83,6 @@ fn local_pause_detaches_input_resumes_fresh_and_resets_on_restart() {
             let node = start(dir.path(), &input).await;
             input_ready(&node, &input).await;
             assert_eq!(input.capture_active(), Some(true));
-            let mut settings = node.input_settings().unwrap();
-            settings.hotkeys = vec![oink_agent::api::Hotkey {
-                action: oink_agent::api::HotkeyAction::ToggleSharing,
-                device: None,
-                profile: None,
-                keys: vec!["Ctrl".into(), "Alt".into(), "S".into()],
-                enabled: true,
-            }];
-            node.set_input_settings(settings.into()).unwrap();
             let old = input.input_safety();
             let capture_sessions = input.capture_sessions();
             let injection_sessions = input.injection_sessions();
@@ -102,16 +92,6 @@ fn local_pause_detaches_input_resumes_fresh_and_resets_on_restart() {
             assert_eq!(input.capture_active(), Some(false));
             assert!(!input.injection_active());
             assert_eq!(input.input_safety().epoch, old.epoch + 1);
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while input.paused_hotkey().is_none() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            let hotkey = input.paused_hotkey().unwrap();
-            assert_eq!(hotkey.key, oink_input::KeyCode::keyboard(22));
-            assert!(hotkey.control && hotkey.alt && !hotkey.shift && !hotkey.meta);
             assert_eq!(
                 input.feed(&oink_input::CapturedEvent {
                     physical: true,
@@ -124,52 +104,22 @@ fn local_pause_detaches_input_resumes_fresh_and_resets_on_restart() {
                     cursor: None,
                 }),
                 oink_input::Disposition::Pass,
-                "paused tap-based emergency detection is inactive"
+                "paused capture must pass Escape through"
             );
-            input.fire_resume_hotkey();
+            assert!(input.paused_hotkey().is_none());
+            pause(&node, 2, false).await;
             input_ready(&node, &input).await;
             assert!(input.paused_hotkey().is_none());
             assert_eq!(input.input_safety().epoch, old.epoch + 2);
             assert_eq!(input.capture_sessions(), capture_sessions + 1);
             assert_eq!(input.injection_sessions(), injection_sessions + 1);
             assert!(input.injection_active());
-            pause(&node, 2, true).await;
+            pause(&node, 3, true).await;
             node.shutdown().await;
             let input = FakeInput::new();
             let node = start(dir.path(), &input).await;
             input_ready(&node, &input).await;
             assert_eq!(input.capture_active(), Some(true));
-            node.shutdown().await;
-        },
-    );
-}
-#[test]
-fn diagnostics_preference_survives_pause_and_fresh_boot() {
-    test_watchdog::run(
-        module_path!(),
-        "diagnostics_preference_survives_pause_and_fresh_boot",
-        Some(4),
-        async {
-            let dir = tempfile::tempdir().unwrap();
-            let node = start(dir.path(), &FakeInput::new()).await;
-            node.set_diagnostics_enabled(true).unwrap();
-            pause(&node, 1, true).await;
-            for configured in [false, true, false] {
-                node.set_diagnostics_enabled(configured).unwrap();
-                let status = node.diagnostics_status().unwrap();
-                assert_eq!(status.configured_enabled, configured);
-                assert!(status.suspended && !status.enabled);
-            }
-            pause(&node, 2, false).await;
-            let status = node.diagnostics_status().unwrap();
-            assert!(!status.configured_enabled && !status.enabled && !status.suspended);
-            pause(&node, 3, true).await;
-            node.set_diagnostics_enabled(true).unwrap();
-            node.shutdown().await;
-            let node = start(dir.path(), &FakeInput::new()).await;
-            settled(&node, false).await;
-            let status = node.diagnostics_status().unwrap();
-            assert!(status.configured_enabled && status.enabled && !status.suspended);
             node.shutdown().await;
         },
     );

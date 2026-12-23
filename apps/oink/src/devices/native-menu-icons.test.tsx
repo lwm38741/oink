@@ -21,7 +21,7 @@ const directory = join(here, '../../src-tauri/icons/menu');
 const noop = () => {};
 const deviceFixture: Device = {
   id: 'self', name: 'Synthetic', os: 'win', group: 'self', ip: '', port: 0, latency: 0, lastSeen: null,
-  cursor: 'local', screen: 'shared', screenSharing: true, mouse: 'shared', keyboard: 'shared', clipboard: 'shared', canDisableMouse: true,
+  cursor: 'local', screen: 'shared', screenSharing: true, mouse: 'shared', keyboard: 'shared',  canDisableMouse: true,
   speaker: { mode: 'unused', volume: 50, volumeKnown: true, muted: false, canMakeExit: true }, gameMode: 'auto',
 };
 beforeAll(() => {
@@ -58,8 +58,8 @@ async function open(device: Device) {
   setLanguage('en');
   render(<OinkProvider defaultMotion="reduced"><SideContextMenu devices={[device]} requests={[]} nearby={[]}
     onShare={noop} onGameMode={noop} onPause={noop} onLeave={noop} onEditAddress={noop}
-    onShowWindow={noop} onAbout={noop} onQuit={noop} onSpeaker={noop} onHideScreen={noop} onScreensHidden={noop}
-    onAccept={noop} onReject={noop} onPair={noop} onBlock={noop}>
+    onShowWindow={noop} onQuit={noop} onSpeaker={noop} onScreensHidden={noop}
+    onAccept={noop} onReject={noop} onPair={noop}>
     <button data-ctx="tray:self">Target</button>
   </SideContextMenu></OinkProvider>);
   fireEvent.contextMenu(screen.getByRole('button', { name: 'Target' }));
@@ -70,7 +70,7 @@ it('keeps native menu SVGs identical to the current in-app menu, including state
   for (const [name, label] of [
     ['lock', 'Lock pointer'], ['hide-screens', 'Hide all screens'], ['keyboard', 'Input devices'],
     ['game', 'Game mode'], ['audio', 'Set as audio output'], ['pause', 'Pause sharing'],
-    ['show', 'Show window'], ['quit', 'Quit Oink'],
+    ['show', 'Show window'], ['quit', 'Quit KVM Lite'],
   ]) snapshot(name, screen.getByRole('menuitem', { name: label }).querySelector('svg')!);
   cleanup();
   await open({ ...deviceFixture, cursor: 'locked', paused: true, screenSharing: false });

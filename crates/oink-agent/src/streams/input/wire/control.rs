@@ -4,7 +4,7 @@ use oink_protocol::v1::{
     self, Message, RawMap, RawValue, dto as w,
     schema::{FixedBytes, List, Text, WireDto, WireValue},
 };
-use oink_routing::control::{ControlMsg, FocusLock, FocusScope, GameMode, TrailContinuation, TrailPoint};
+use oink_routing::control::{ControlMsg, FocusLock, FocusScope, GameMode};
 
 fn map<const N: usize>(fields: [(u32, RawValue); N]) -> RawMap {
     fields.into()
@@ -93,56 +93,9 @@ fn read_feel(value: w::FeelProfile) -> v1::Result<FeelProfile> {
         natural_scroll_touchpad: value.natural_scroll_touchpad()?,
     })
 }
-fn trail(value: &TrailContinuation) -> v1::Result<w::TrailContinuation> {
-    let points = value
-        .points
-        .iter()
-        .map(|p| w::TrailPoint::from_raw(map([(1, p.age_secs.write()), (2, point(p.pos)?.write())])))
-        .collect::<v1::Result<Vec<_>>>()?;
-    w::TrailContinuation::from_raw(map([
-        (1, value.shown_secs.write()),
-        (2, value.size_scale.write()),
-        (3, value.native_units_per_reference.write()),
-        (4, value.emit_carry.write()),
-        (5, point(value.heading)?.write()),
-        (6, List::<_, 64>(points).write()),
-    ]))
-}
-fn read_trail(value: w::TrailContinuation) -> v1::Result<TrailContinuation> {
-    Ok(TrailContinuation {
-        shown_secs: value.shown_secs()?,
-        size_scale: value.size_scale()?,
-        native_units_per_reference: value.native_units_per_reference()?,
-        emit_carry: value.emit_carry()?,
-        heading: read_point(value.heading()?)?,
-        points: value
-            .points()?
-            .0
-            .into_iter()
-            .map(|p| {
-                Ok(TrailPoint {
-                    age_secs: p.age_secs()?,
-                    pos: read_point(p.pos()?)?,
-                })
-            })
-            .collect::<v1::Result<_>>()?,
-    })
-}
 
 pub(super) fn encode(value: &ControlMsg) -> v1::Result<Message> {
     Ok(match value {
-        ControlMsg::UnlockQuery { epoch } => {
-            Message::ControlUnlockQuery(w::ControlUnlockQuery::from_raw(map([(1, epoch.write())]))?)
-        }
-        ControlMsg::SyncUnlock { epoch } => {
-            Message::ControlSyncUnlock(w::ControlSyncUnlock::from_raw(map([(1, epoch.write())]))?)
-        }
-        ControlMsg::UnlockReply { epoch, unlocked } => {
-            Message::ControlUnlockReply(w::ControlUnlockReply::from_raw(map([
-                (1, epoch.write()),
-                (2, unlocked.write()),
-            ]))?)
-        }
         ControlMsg::LockRemoteWindows(request) => {
             Message::ControlLockRemoteWindows(w::ControlLockRemoteWindows::from_raw(map([
                 (1, boot(request.source).write()),
@@ -265,17 +218,7 @@ pub(super) fn encode(value: &ControlMsg) -> v1::Result<Message> {
             (2, device(*holder).write()),
             (3, scope(Some(members))?.write()),
         ]))?),
-        ControlMsg::CursorTrail { active } => {
-            Message::ControlCursorTrail(w::ControlCursorTrail::from_raw(map([(1, active.write())]))?)
-        }
         ControlMsg::UserActivity => Message::ControlUserActivity(w::ControlUserActivity::from_raw(RawMap::new())?),
-        ControlMsg::CursorTrailHandoff { epoch, sources, state } => {
-            Message::ControlCursorTrailHandoff(w::ControlCursorTrailHandoff::from_raw(map([
-                (1, epoch.write()),
-                (2, List::<_, 16>(sources.iter().copied().map(device).collect()).write()),
-                (3, trail(state)?.write()),
-            ]))?)
-        }
         ControlMsg::InputCapability {
             controllable,
             touchpad_contacts,
@@ -287,12 +230,6 @@ pub(super) fn encode(value: &ControlMsg) -> v1::Result<Message> {
 }
 pub(super) fn decode(value: Message) -> v1::Result<ControlMsg> {
     Ok(match value {
-        Message::ControlUnlockQuery(v) => ControlMsg::UnlockQuery { epoch: v.epoch()? },
-        Message::ControlSyncUnlock(v) => ControlMsg::SyncUnlock { epoch: v.epoch()? },
-        Message::ControlUnlockReply(v) => ControlMsg::UnlockReply {
-            epoch: v.epoch()?,
-            unlocked: v.unlocked()?,
-        },
         Message::ControlLockRemoteWindows(v) => {
             ControlMsg::LockRemoteWindows(oink_routing::control::WindowsLockRequest {
                 source: read_boot(&v.source()?)?,
@@ -371,13 +308,7 @@ pub(super) fn decode(value: Message) -> v1::Result<ControlMsg> {
             holder: read_device(v.holder()?)?,
             scope: read_scope(v.scope()?)?,
         },
-        Message::ControlCursorTrail(v) => ControlMsg::CursorTrail { active: v.active()? },
         Message::ControlUserActivity(_) => ControlMsg::UserActivity,
-        Message::ControlCursorTrailHandoff(v) => ControlMsg::CursorTrailHandoff {
-            epoch: v.epoch()?,
-            sources: v.sources()?.0.into_iter().map(read_device).collect::<v1::Result<_>>()?,
-            state: read_trail(v.state()?)?,
-        },
         Message::InputCapability(v) => ControlMsg::InputCapability {
             controllable: v.controllable()?,
             touchpad_contacts: Some(v.max_contacts()?).filter(|count| *count > 0),

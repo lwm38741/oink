@@ -5,9 +5,6 @@ mod cli_output;
 #[cfg(windows)]
 mod windows_service_test;
 
-#[cfg(windows)]
-mod update_admin;
-
 use anyhow::Context;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,45 +30,12 @@ struct Cli {
 }
 
 #[derive(Subcommand, Debug)]
-enum DiagnosticsCmd {
-    /// Save the last 30 minutes (default), a chosen range, or all retained records.
-    Save {
-        #[arg(long, value_name = "minutes", value_parser = clap::value_parser!(u32).range(1..))]
-        last: Option<u32>,
-        #[arg(long, conflicts_with = "last")]
-        all: bool,
-    },
-    /// Show this device's local recorder and recovery status.
-    Status,
-    /// Enable recording on this device; no continuous network transfer.
-    On,
-    /// Disable recording on this device and erase its buffer; keep saved zips.
-    Off,
-}
-
-#[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Save the current local clipboard into a folder.
-    PasteAsFile { destination: PathBuf },
-    /// Internal continuation; requires the installed elevated executable on Windows.
-    #[cfg(windows)]
-    #[command(hide = true)]
-    ApproveLocalUpdate { path: String, sha256: String },
-    #[cfg(target_os = "macos")]
-    #[command(hide = true)]
-    CompleteLocalUpdate {
-        stage: PathBuf,
-        destination: PathBuf,
-        parent: u32,
-        socket: PathBuf,
-    },
     /// Internal continuation; UAC authorizes only a fixed microphone action.
     #[cfg(windows)]
     #[command(hide = true)]
     CompleteMicrophoneInstallation { action: String, token: String },
-    /// Set machine update policy from this already-elevated installed CLI.
-    #[cfg(windows)]
-    UpdatePolicy(update_admin::Args),
+
     /// Internal continuation; UAC authorizes only claiming the pre-login identity
     /// for this session's user.
     #[cfg(windows)]
@@ -83,11 +47,7 @@ enum Cmd {
     Events,
     /// 退出全部应用进程后重新打开后台和界面。
     Reopen,
-    /// Save a group-wide privacy-filtered diagnostic zip, list bundles or control recording.
-    Diagnostics {
-        #[command(subcommand)]
-        cmd: DiagnosticsCmd,
-    },
+
     /// Audio group outputs/status, or apply a settings JSON file.
     Audio {
         #[arg(long)]
@@ -102,11 +62,6 @@ enum Cmd {
     AcceptContacts {
         #[arg(value_enum)]
         state: Option<OnOff>,
-    },
-    /// Show or set the local renderer cursor trail lifetime in ms (100–60000; default: 270).
-    TrailDuration {
-        #[arg(value_parser = clap::value_parser!(u32).range(100..=60_000))]
-        ms: Option<u32>,
     },
     /// Read-only Windows input service status.
     #[cfg(windows)]
@@ -195,62 +150,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<HotkeysCmd>,
     },
-    /// 最近的剪贴板同步记录。
-    Clipboard,
-    /// 缓存磁盘占用；clear 一键清除。默认本机清除，查询默认列出在线组员。
-    Cache {
-        #[arg(long, global = true)]
-        device: Option<String>,
-        #[command(subcommand)]
-        cmd: Option<CacheCmd>,
-    },
-    /// 文件接收进度、下载、取消与设置。
-    Files {
-        #[command(subcommand)]
-        cmd: FilesCmd,
-    },
-    /// macOS 按需文件域：查询状态，或在 Finder 打开启用入口（不自动批准）。
-    FileProvider {
-        #[command(subcommand)]
-        cmd: FileProviderCmd,
-    },
     /// 最近的日志。
     Logs {
         #[arg(long, default_value_t = 50)]
         limit: u32,
     },
-}
-
-#[derive(Subcommand, Debug)]
-enum CacheCmd {
-    Clear,
-}
-
-#[derive(Subcommand, Debug)]
-enum FileProviderCmd {
-    Status,
-    OpenEnable,
-    /// Device-local placeholder pool (on by default).
-    PlaceholderPool {
-        #[command(subcommand)]
-        cmd: Option<PlaceholderPoolCmd>,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum PlaceholderPoolCmd {
-    /// Live stock, capacity, preparation and cleanup state; no per-drag timing.
-    Status,
-    On,
-    Off,
-}
-
-#[derive(Subcommand, Debug)]
-enum FilesCmd {
-    Status,
-    Fetch,
-    Cancel,
-    Settings,
 }
 
 #[derive(Subcommand, Debug)]
@@ -310,7 +214,8 @@ enum ConfigCmd {
 }
 
 fn main() -> ExitCode {
-    oink_agent::telemetry::fatal_boundary(main_inner)
+    let _flush = oink_agent::logs::FlushOnExit;
+    main_inner()
 }
 
 fn main_inner() -> ExitCode {
@@ -359,15 +264,7 @@ fn execute() -> anyhow::Result<ExitCode> {
         // SAFETY: 单线程启动阶段，尚未创建其他线程。
         unsafe { std::env::set_var("OINK_HOME", home) };
     }
-    #[cfg(target_os = "macos")]
-    let replacing = matches!(cli.cmd, Cmd::CompleteLocalUpdate { .. });
-    #[cfg(not(target_os = "macos"))]
-    let replacing = false;
-    // The replacement helper survives the backend and flushes its own file on
-    // return. Finder-launched backends do not retain a useful inherited stderr.
-    if replacing {
-        oink_agent::logs::init_update();
-    } else if matches!(cli.cmd, Cmd::Run) {
+    if matches!(cli.cmd, Cmd::Run) {
         oink_agent::logs::init_service();
     } else {
         oink_agent::logs::init();
@@ -412,32 +309,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     }
     let mut cfg = AgentConfig::load()?;
     match cli.cmd {
-        Cmd::PasteAsFile { destination } => {
-            print(&oink_agent::paste_file::save(&destination, &cfg.settings)?)?;
-        }
         #[cfg(windows)]
         Cmd::CompleteMicrophoneInstallation { .. } => unreachable!("handled before CLI state initialization"),
         #[cfg(windows)]
         Cmd::PreloginClaim => unreachable!("handled before CLI state initialization"),
-        #[cfg(windows)]
-        Cmd::ApproveLocalUpdate { path, sha256 } => {
-            match oink_winsvc::update::request(oink_update::ipc::Request::ApproveLocal { path, sha256 })? {
-                oink_update::ipc::Reply::Error { error } => return Err(error.into()),
-                oink_update::ipc::Reply::Status { .. } => {}
-                _ => anyhow::bail!("local approval rejected"),
-            }
-        }
-        #[cfg(target_os = "macos")]
-        Cmd::CompleteLocalUpdate {
-            stage,
-            destination,
-            parent,
-            socket,
-        } => {
-            oink_agent::update::local_mac::complete(&stage, &destination, parent, &socket)?;
-        }
-        #[cfg(windows)]
-        Cmd::UpdatePolicy(args) => update_admin::run(args)?,
         #[cfg(windows)]
         Cmd::InputService { cmd } => windows_service_test::run(cmd)?,
         Cmd::Call { method, params } => print(&oink_agent::backend::cli::call(
@@ -477,19 +352,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             print(&settings.accept_contacts)?;
         }
-        Cmd::TrailDuration { ms } => {
-            let c = client()?;
-            let mut settings: api::InputSettings = serde_json::from_value(c.call(Request::InputSettings)?)?;
-            if let Some(ms) = ms {
-                settings.cursor_trail_duration_ms = ms;
-                c.call(Request::SetInputSettings {
-                    settings: serde_json::from_value(
-                        serde_json::json!({"cursor_trail_duration_ms":settings.cursor_trail_duration_ms}),
-                    )?,
-                })?;
-            }
-            print(&settings.cursor_trail_duration_ms)?;
-        }
         Cmd::Config { cmd } => match cmd {
             ConfigCmd::Path => cli_output::stdout(format_args!("{}", cfg.settings_path().display()))?,
             ConfigCmd::Show => print(&cfg.settings)?,
@@ -510,22 +372,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Run => unreachable!("run handled before reading preferences"),
         Cmd::Layout { cmd } => layout_cmd(cmd)?,
-        Cmd::Diagnostics { cmd } => {
-            let request = match cmd {
-                DiagnosticsCmd::Save { last, all } => {
-                    cli_output::stderr(format_args!(
-                        "正在收集并压缩诊断包；音频和键鼠优先，每台连续 60 秒没有传输进展时结束收集，压缩耗时另计。默认保存最近 30 分钟，--last 可指定分钟数，--all 保存全部；完成后输出路径。"
-                    ))?;
-                    Request::ExportDiagnostics {
-                        last_minutes: manual_save_minutes(last, all),
-                    }
-                }
-                DiagnosticsCmd::Status => Request::DiagnosticsStatus,
-                DiagnosticsCmd::On => Request::SetDiagnosticsEnabled { enabled: true },
-                DiagnosticsCmd::Off => Request::SetDiagnosticsEnabled { enabled: false },
-            };
-            print(&client()?.call(request)?)?;
-        }
+
         Cmd::Status => {
             let c = client()?;
             print(&serde_json::json!({
@@ -668,41 +515,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             locked: matches!(state, OnOff::On),
         })?)?,
         Cmd::Hotkeys { cmd } => hotkeys_cmd(cmd)?,
-        Cmd::Files { cmd } => {
-            let c = client()?;
-            match cmd {
-                FilesCmd::Status => print(&c.call(Request::ClipboardTransfer)?)?,
-                FilesCmd::Fetch => print(&c.call(Request::FetchClipboardFiles)?)?,
-                FilesCmd::Cancel => print(&c.call(Request::CancelClipboardFiles)?)?,
-                FilesCmd::Settings => print(&c.call(Request::ClipboardSettings)?)?,
-            }
-        }
-        Cmd::FileProvider { cmd } => {
-            let c = client()?;
-            let request = match cmd {
-                FileProviderCmd::Status => Request::FileProviderStatus,
-                FileProviderCmd::OpenEnable => Request::OpenFileProviderEnable,
-                FileProviderCmd::PlaceholderPool { cmd } => {
-                    if let Some(state @ (PlaceholderPoolCmd::On | PlaceholderPoolCmd::Off)) = cmd {
-                        c.call(Request::SetFileProviderPlaceholderPool {
-                            enabled: matches!(state, PlaceholderPoolCmd::On),
-                        })?;
-                    }
-                    Request::FileProviderPlaceholderPool
-                }
-            };
-            print(&c.call(request)?)?;
-        }
-        Cmd::Cache { device, cmd } => {
-            let device = device
-                .map(|v| serde_json::from_value::<api::DeviceKey>(serde_json::Value::String(v)))
-                .transpose()?;
-            print(&client()?.call(match cmd {
-                Some(CacheCmd::Clear) => Request::ClearCache { device },
-                None => Request::CacheUsage { device },
-            })?)?;
-        }
-        Cmd::Clipboard => print(&client()?.call(Request::ClipboardActivity)?)?,
         Cmd::Logs { limit } => {
             let v = client()?.call(Request::Logs { after: None, limit })?;
             let lines: Vec<api::LogLine> = serde_json::from_value(v)?;
@@ -955,36 +767,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn placeholder_pool_cli_accepts_status_on_off_without_other_controls() {
-        for (arg, expected) in [("status", 0), ("on", 1), ("off", 2)] {
-            let cli = Cli::try_parse_from(["oink-agent", "file-provider", "placeholder-pool", arg]).unwrap();
-            let Cmd::FileProvider {
-                cmd: FileProviderCmd::PlaceholderPool { cmd: Some(command) },
-            } = cli.cmd
-            else {
-                panic!("wrong command")
-            };
-            assert_eq!(
-                match command {
-                    PlaceholderPoolCmd::Status => 0,
-                    PlaceholderPoolCmd::On => 1,
-                    PlaceholderPoolCmd::Off => 2,
-                },
-                expected
-            );
-        }
-        assert!(matches!(
-            Cli::try_parse_from(["oink-agent", "file-provider", "placeholder-pool"])
-                .unwrap()
-                .cmd,
-            Cmd::FileProvider {
-                cmd: FileProviderCmd::PlaceholderPool { cmd: None }
-            }
-        ));
-        assert!(Cli::try_parse_from(["oink-agent", "file-provider", "placeholder-pool", "maybe"]).is_err());
-    }
-
-    #[test]
     fn retired_mac_scroll_experiment_is_not_a_command() {
         assert!(Cli::try_parse_from(["oink-agent", "test-mac-scroll"]).is_err());
     }
@@ -1003,20 +785,6 @@ mod tests {
             assert_eq!(matches!(state, OnOff::On), expected);
         }
         assert!(Cli::try_parse_from(["oink-agent", "accept-contacts", "maybe"]).is_err());
-    }
-    #[test]
-    fn trail_duration_cli_parses_query_range_and_rejects_invalid_values() {
-        for ms in ["100", "270", "10000", "60000"] {
-            let cmd = Cli::try_parse_from(["oink-agent", "trail-duration", ms]).unwrap().cmd;
-            assert!(matches!(cmd, Cmd::TrailDuration { ms: Some(value) } if value == ms.parse::<u32>().unwrap()));
-        }
-        assert!(matches!(
-            Cli::try_parse_from(["oink-agent", "trail-duration"]).unwrap().cmd,
-            Cmd::TrailDuration { ms: None }
-        ));
-        for ms in ["0", "99", "60001", "-1", "1.5", "abc"] {
-            assert!(Cli::try_parse_from(["oink-agent", "trail-duration", ms]).is_err());
-        }
     }
 
     #[test]
@@ -1042,10 +810,6 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["oink-agent", "motion-frequency", "hz1000"]).is_err());
     }
-}
-
-fn manual_save_minutes(last: Option<u32>, all: bool) -> Option<u32> {
-    if all { None } else { Some(last.unwrap_or(30)) }
 }
 
 #[cfg(test)]

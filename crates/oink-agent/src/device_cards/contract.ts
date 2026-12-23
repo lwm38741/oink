@@ -109,7 +109,6 @@ export interface MicrophoneCard {
   controlsToken: string | null;
   forwarding: SpeakerCard["forwarding"];
 }
-export interface ClipboardCard extends ResourceCard<SharingMode> {}
 export interface DeviceCardActions {
   screenShared: CardAction;
   screenLocal: CardAction;
@@ -120,8 +119,6 @@ export interface DeviceCardActions {
   keyboardLocal: CardAction;
   keyboardDisabled: CardAction;
   keyboardEnabled: CardAction;
-  clipboardShared: CardAction;
-  clipboardLocal: CardAction;
   forwardingEnabled: CardAction;
   forwardingDisabled: CardAction;
 }
@@ -136,7 +133,6 @@ export interface DeviceCardStatus {
   };
   speaker: SpeakerCard;
   microphone?: MicrophoneCard; // absent on older local backends
-  clipboard: ClipboardCard;
   game: { preference: "auto" | "on" | "off" | null; active: boolean | null;
           detected: boolean | null; actions: Record<"auto" | "on" | "off", CardAction> };
 }
@@ -217,60 +213,23 @@ export type DeviceControlCompleted = {
 
 export type DeviceControlReply = DeviceControlAccepted | DeviceControlCompleted;
 
-export interface BlockedDevice {
-  device: DeviceKey;
-  name: string | null;
-  os: string | null;
-  blocked_at_ms: UtcMs;
-}
-export interface BlockedDevicesSnapshot {
-  stream: string;
-  revision: DecimalU64;
-  entries: BlockedDevice[];
-}
-export type BlockedDevicesChanged = { type: "blocked_devices"; data: { snapshot: BlockedDevicesSnapshot } };
-export type BlockedDeviceRequest =
-  | { method: "blocked_devices" }
-  | { method: "block"; params: { operation_id: string; device: DeviceKey } }
-  | { method: "unblock"; params: { operation_id: string; device: DeviceKey } };
-
-export type UpdateError = 'package_unavailable'|'verification_timeout'|'wrong_product'|'wrong_architecture'|'downgrade'|'corrupt_package'|'not_notarized'|'not_writable'|'elevation'| 'metadata'|'signature'|'expired_feed'|'replay'|'clock'|'url'|'limit'|'policy'|'os_unsupported'|'busy'|'transaction'|'repair_required'|'storage'|'not_configured'|'network';
-
 export interface ApiError {
   /** Local backend startup/connection detail, when available. */
   message?: string;
-  code: "update_failed" | "unavailable" | "not_found" | "invalid_argument" | "invalid_state"
+  code: "unavailable" | "not_found" | "invalid_argument" | "invalid_state"
     | "network" | "unsupported" | "internal" | "invalid_address" | "not_member" | "persistence_failed" | "network_stopped";
   problem: UserFacingProblem;
-  update_error?: UpdateError; // updater refusal preserved across both IPC hops
 }
-
-// blocked_devices returns the snapshot; mutations return the correlated edit.
-export interface BlockEdited {
-  operation_id: string;
-  changed: boolean;
-  snapshot: BlockedDevicesSnapshot;
-}
-export interface BlockListError {
-  code: number; // 0 InvalidIdentity, 1 LocalStorageFailed, 2 LimitExceeded, 3 LocalServiceUnavailable
-  limit: number | null;
-}
-export type BlockedDeviceReply = BlockEdited | BlockListError;
 
 export interface UiPreferences {
-  notification_level: "disabled" | "minimal" | "default" | "verbose";
   ui_language: "auto" | "zh-Hans" | "en" | "ja" | "ko";
-  theme_mode: "system" | "light" | "dark";
-  theme_accent: { light: string; dark: string }; // validated opaque #RRGGBB
   show_status_icon: boolean;
-  confirm_quit: boolean;
-  paste_as_file: boolean;
   log_level: "error" | "warn" | "info" | "debug" | "trace";
   log_max_mb: number; // positive u32, decimal megabytes
 }
 export type UiPreferencesRequest =
   | { method: "ui_preferences" }
-  | { method: "set_ui_preferences"; params: { settings: Partial<Omit<UiPreferences,"theme_accent">> & {theme_accent?: Partial<UiPreferences["theme_accent"]>} } };
+  | { method: "set_ui_preferences"; params: { settings: Partial<UiPreferences> } };
 export type UiPreferencesReply = UiPreferences;
 export type UiPreferencesChanged = { type: "ui_preferences"; data: UiPreferences };
 

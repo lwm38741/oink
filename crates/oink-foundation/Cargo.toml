@@ -1,6 +1,6 @@
 [package]
 name = "oink-foundation"
-description = "基础设施：共用数据类型（设备、坐标、屏幕、输入事件、剪贴板）、配置与日志"
+description = "基础设施：共用数据类型（设备、坐标、屏幕、输入事件）、配置与日志"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,8 +18,6 @@ thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 arc-swap = "1.7"
-# Clipboard deduplication digests (src/clipboard_dedupe.rs).
-blake3 = "1"
 # Rolling ordinary-log files shared by the agent and the Windows service (src/logging).
 fs2 = "0.4"
 crossbeam-channel = "0.5"

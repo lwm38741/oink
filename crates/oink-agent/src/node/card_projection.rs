@@ -196,16 +196,15 @@ impl Node {
 mod tests {
     use super::*;
     use crate::api::AgentApi;
-    use crate::snapshot_tests::{Displays, start_with_clip, until};
+    use crate::snapshot_tests::{Displays, start_test_node, until};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn delayed_card_refresh_cannot_replace_newer_native_menu_tokens() {
         let _watchdog = crate::test_watchdog::Scenario::new(module_path!(), "serialized card publication");
         let dir = tempfile::tempdir().unwrap();
-        let node = start_with_clip(
+        let node = start_test_node(
             &oink_test_support::network_config(dir.path().into(), "synthetic", 0),
             &Displays::new("screen"),
-            None,
         )
         .await;
         until("native mouse action ready", || {

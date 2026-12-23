@@ -1,5 +1,5 @@
 //! The UI is an IPC client; the backend owns all sharing and native overlays.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 mod app_icon;
 pub mod boot;
 #[cfg(any(target_os = "macos", windows, test))]
@@ -8,29 +8,18 @@ mod creation_queue;
 mod cursor_dispatch_windows;
 #[cfg(windows)]
 mod foreground_windows;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(windows, test))]
 mod icon_render;
 #[cfg(any(windows, test))]
 pub mod installer_finish;
-#[cfg(target_os = "macos")]
-mod local_drop;
-#[cfg(windows)]
-mod local_drop_windows;
 #[cfg(any(windows, test))]
 mod menu_icons_windows;
 pub mod service;
 pub mod shell_policy;
-#[cfg(any(target_os = "macos", windows, test))]
-mod sponsor;
 #[cfg(any(windows, test))]
 mod tray_windows;
-#[cfg(any(target_os = "macos", test))]
-mod uninstall;
-mod update_window;
 #[cfg(any(target_os = "macos", windows, test))]
 mod window_activity;
-#[cfg(any(windows, test))]
-mod windows_hotkey;
 
 #[cfg(any(target_os = "macos", windows))]
 mod commands;

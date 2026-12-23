@@ -1,4 +1,4 @@
-//! Native system appearance shared by the UI icons and backend trail renderer.
+//! Native system appearance shared by the UI icons and backend notifications.
 //! Watching never requires a WebView or a normal application window.
 
 #[cfg(windows)]

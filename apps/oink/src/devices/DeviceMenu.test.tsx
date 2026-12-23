@@ -14,7 +14,7 @@ afterEach(() => { cleanup(); setLanguage('en'); });
 
 const remote: Device = {
   id: 'remote', name: 'Remote', os: 'win', group: 'online', ip: '', port: 0, latency: 3, lastSeen: null,
-  cursor: 'remote', screen: 'shared', screenSharing: true, mouse: 'shared', keyboard: 'shared', clipboard: 'shared', canDisableMouse: true,
+  cursor: 'remote', screen: 'shared', screenSharing: true, mouse: 'shared', keyboard: 'shared',  canDisableMouse: true,
   speaker: { mode: 'unused', volume: 50, volumeKnown: true, muted: false, canMakeExit: true }, gameMode: 'auto',
 };
 function menu(props: Partial<SideContextMenuProps> & { target: string }) {
@@ -23,26 +23,26 @@ function menu(props: Partial<SideContextMenuProps> & { target: string }) {
   render(<OinkProvider defaultMotion="reduced"><SideContextMenu
     devices={[remote]} requests={[]} nearby={[]}
     onGameMode={noop} onPause={noop} onLeave={noop} onEditAddress={noop}
-    onShowWindow={noop} onAbout={noop} onQuit={noop} onSpeaker={noop}
-    onAccept={noop} onReject={noop} onPair={noop} onBlock={noop} {...handlers} {...props}
+    onShowWindow={noop} onQuit={noop} onSpeaker={noop}
+    onAccept={noop} onReject={noop} onPair={noop} {...handlers} {...props}
   ><button data-ctx={props.target}>Target</button></SideContextMenu></OinkProvider>);
   fireEvent.contextMenu(screen.getByRole('button', { name: 'Target' }));
   return handlers;
 }
 const items = async () => [...(await screen.findByRole('menu')).querySelectorAll('[role^="menuitem"]')].map(i => i.textContent);
 
-it.each(['request', 'nearby'] as const)('blocks the selected %s without starting or rejecting a pair', async kind => {
+it.each(['request', 'nearby'] as const)('offers only applicable pairing actions for a %s', async kind => {
   const peer = { id: kind === 'request' ? 'pair-id' : 'peer-id', device: 'peer-id',
     compatible: true, name: 'Peer', os: 'win' as const, ip: '', port: 47470, deviceId: 'fingerprint',
     revision: '1', sourceCount: 1, targetCount: 1 };
-  const onBlock = vi.fn(), onPair = vi.fn(), onAccept = vi.fn(), onReject = vi.fn();
+  const onPair = vi.fn(), onAccept = vi.fn(), onReject = vi.fn();
   menu({ target: `${kind}:${peer.id}`, requests: kind === 'request' ? [peer] : [],
-    nearby: kind === 'nearby' ? [peer] : [], onBlock, onPair, onAccept, onReject });
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Block' }));
-  expect(onBlock).toHaveBeenCalledExactlyOnceWith(peer);
-  expect(onPair).not.toHaveBeenCalled();
+    nearby: kind === 'nearby' ? [peer] : [], onPair, onAccept, onReject });
+  expect(await items()).toEqual(kind==='request'?['Accept','Decline']:['Pair']);
+  fireEvent.click(screen.getByRole('menuitem', { name: kind==='request'?'Decline':'Pair' }));
+  expect(kind==='request'?onReject:onPair).toHaveBeenCalledExactlyOnceWith(peer);
+  expect(kind==='request'?onPair:onReject).not.toHaveBeenCalled();
   expect(onAccept).not.toHaveBeenCalled();
-  expect(onReject).not.toHaveBeenCalled();
 });
 
 it('draws device glyphs at menu icon size, like the prototype', async () => {
@@ -81,13 +81,7 @@ it('hides all screens while none is hidden', async () => {
   expect(handlers.onScreensHidden).toHaveBeenCalledWith('remote', true);
 });
 
-it('offers only hiding on a screen', async () => {
-  const handlers = menu({ target: 'screen:remote:1', screens: [{ id: 'remote:1', device: 'remote', name: 'Display 1', hidden: false }] });
-  expect(await items()).toEqual(['Hide this screen']);
-  expect(screen.queryByRole('spinbutton')).toBeNull();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Hide this screen' }));
-  expect(handlers.onHideScreen).toHaveBeenCalledWith('remote:1');
-});
+
 
 it.each(['self','online'] as const)('permission actions stay on the owning device (%s)',async group=>{
   setLanguage('en');
@@ -145,26 +139,14 @@ it.each([
   expect(labels.some(label => label?.endsWith(keyboard))).toBe(true);
 });
 
-it('offers whole-device hide for offline canvas screens and device rows', async () => {
-  const handlers = menu({ target: 'screen:remote:1', devices: [{ ...remote, group: 'offline' }],
-    screens: [{ id: 'remote:1', device: 'remote', name: 'One', hidden: false }] });
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide all screens' }));
-  expect(handlers.onScreensHidden).toHaveBeenCalledWith('remote', true);
-  expect(handlers.onHideScreen).not.toHaveBeenCalled();
-});
+
 it('allows offline device rows to show hidden screens', async () => {
   const handlers = menu({ target: 'device:remote', devices: [{ ...remote, group: 'offline', screenSharing: false }] });
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Show all screens' }));
   expect(handlers.onScreensHidden).toHaveBeenCalledWith('remote', false);
 });
 
-it('offers single-screen hide for an online rigid computer', async () => {
-  const handlers = menu({ target: 'screen:remote:1', editableScreenDevices: new Set(),
-    screens: [{ id: 'remote:1', device: 'remote', name: 'One', hidden: false }] });
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide this screen' }));
-  expect(handlers.onHideScreen).toHaveBeenCalledWith('remote:1');
-  expect(handlers.onScreensHidden).not.toHaveBeenCalled();
-});
+
 
 it.each(['self', 'online'] as const)('disables unavailable resume for a paused %s device while keeping screen edits available', async group => {
   setLanguage('en');

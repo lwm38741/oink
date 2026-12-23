@@ -9,18 +9,16 @@ import { setLanguage } from '../i18n';
 
 const device:Device={
   id:'source',name:'Source',os:'mac',group:'self',ip:'',port:0,latency:null,lastSeen:null,
-  cursor:'local',screen:'shared',mouse:'shared',keyboard:'shared',clipboard:'shared',gameMode:'off',
+  cursor:'local',screen:'shared',mouse:'shared',keyboard:'shared',gameMode:'off',
   speaker:{mode:'forwarding',volume:85,muted:false},
   microphone:{captureActive:true,consumerActive:true,receivingActive:true,mode:'source',volume:125,muted:false,canSetVolume:true,permissionGranted:true,virtualReady:true},
 };
 beforeAll(()=>Object.defineProperty(window,'matchMedia',{value:()=>({matches:false,addEventListener(){},removeEventListener(){}})}));
 afterEach(()=>{cleanup();setLanguage('en');});
 
-it.each(['light','dark'] as const)('%s source glyph, send badge and volume share the accent tone',async theme=>{
+it.each(['light','dark'] as const)('%s source volume keeps the accent without a status icon',async theme=>{
   const {container}=render(<OinkProvider defaultTheme={theme}><DeviceItem d={device} now={0} selected collapsed={false} onSelect={()=>{}} onSpeaker={()=>{}} onMicrophone={()=>{}}/></OinkProvider>);
-  const mic=container.querySelectorAll('.dev-ico')[3];
-  expect(mic.getAttribute('data-tone')).toBe('accent');
-  expect(mic.querySelector('[data-badge="send"]')).not.toBeNull();
+  expect(container.querySelector('.dev-ico[data-glyph="microphone"]')).toBeNull();
   await waitFor(()=>expect(container.querySelectorAll('.dev__vol[data-open]')).toHaveLength(2));
   const rows=container.querySelectorAll('.vol');
   expect(rows[0].getAttribute('data-tone')).toBe('good');
@@ -32,8 +30,8 @@ it.each((['light','dark'] as const).flatMap(theme=>(['device','tray'] as const).
   setLanguage('en');const noop=()=>{}, microphone=vi.fn();
   render(<OinkProvider defaultTheme={theme} defaultMotion="reduced"><SideContextMenu devices={[device]} requests={[]} nearby={[]}
     onShare={noop} onMicrophone={microphone} onGameMode={noop} onPause={noop} onLeave={noop} onEditAddress={noop}
-    onShowWindow={noop} onAbout={noop} onQuit={noop} onSpeaker={noop} onAccept={noop} onReject={noop} onPair={noop} onBlock={noop}
-    onHideScreen={noop} onScreensHidden={noop}>
+    onShowWindow={noop} onQuit={noop} onSpeaker={noop} onAccept={noop} onReject={noop} onPair={noop}
+    onScreensHidden={noop}>
       <button data-ctx={surface==='tray'?'tray:':'device:source'}>Open</button>
   </SideContextMenu></OinkProvider>);
   fireEvent.contextMenu(screen.getByRole('button',{name:'Open'}));
@@ -53,11 +51,9 @@ it.each((['light','dark'] as const).flatMap(theme=>(['device','tray'] as const).
   expect(microphone).toHaveBeenCalledWith('source',{type:'mute'});
 });
 
-it('a receiving microphone carries the download badge',()=>{
+it('a receiving microphone has no status or volume controls',()=>{
   const {container}=render(<OinkProvider><DeviceItem d={{...device,microphone:{...device.microphone!,mode:'receiver'}}} now={0} selected={false} collapsed={false} onSelect={()=>{}} onSpeaker={()=>{}} onMicrophone={()=>{}}/></OinkProvider>);
-  const mic=container.querySelectorAll('.dev-ico')[3];
-  expect(mic.getAttribute('data-tone')).toBe('good');
-  expect(mic.querySelector('[data-badge="receive"]')).not.toBeNull();
+  expect(container.querySelector('.dev-ico[data-glyph="microphone"]')).toBeNull();
 });
 
 it.each([
@@ -71,7 +67,7 @@ it.each([
   expect(speaker.querySelector(`[data-badge="${badge}"]`)).not.toBeNull();
 });
 
-it.each(['muted','receiver','source'] as const)('renders the %s microphone with the stable optical glyph',mode=>{
+it.each(['muted','receiver','source'] as const)('keeps the %s microphone out of status controls',mode=>{
   const {container}=render(<OinkProvider><DeviceItem d={{...device,microphone:{...device.microphone!,mode}}} now={0} selected={false} collapsed={false} onSelect={()=>{}} onMicrophone={()=>{}}/></OinkProvider>);
-  expect([...container.querySelectorAll('.dev-ico')].map(el=>el.getAttribute('data-glyph'))).toEqual(['mouse','keyboard','speaker','microphone']);
+  expect([...container.querySelectorAll('.dev-ico')].map(el=>el.getAttribute('data-glyph'))).toEqual(['mouse','keyboard','speaker']);
 });

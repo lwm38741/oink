@@ -69,89 +69,6 @@ fn outbound(h: &mut Harness, network: &LinkLayer, link: LinkId, peer: DeviceId, 
     h.driver.command(InputCommand::Outbound { peer, input, motion });
 }
 
-async fn stall_clipboard(a: &LinkLayer, b: &LinkLayer, link: LinkId) -> (SendStream, RecvStream, ModulePort) {
-    use oink_protocol::v1::{
-        dto,
-        schema::{WireDto, WireValue},
-    };
-    let mut port = b.register(&[StreamKind::Clipboard]);
-    let (send, _) = a
-        .open_stream(
-            link,
-            Priority::Normal,
-            StreamTag {
-                kind: StreamKind::Clipboard,
-                ordinal: 1,
-            },
-            QueueSpec::reliable(StreamKind::Clipboard).0,
-            None,
-        )
-        .unwrap();
-    let offer = oink_protocol::v1::Message::ClipboardOffer(
-        dto::ClipboardOffer::from_raw(
-            [
-                (
-                    1,
-                    oink_clipboard::wire::offer_id(oink_foundation::content::OfferId {
-                        clip: oink_foundation::content::ClipId { origin: a.id(), seq: 1 },
-                        generation: 1,
-                    })
-                    .write(),
-                ),
-                (2, 0u64.write()),
-                (3, 1u64.write()),
-                (4, dto::Sensitivity::Normal.write()),
-                (5, oink_clipboard::wire::digest([0; 32]).write()),
-                (
-                    6,
-                    oink_clipboard::wire::inventory(&oink_clipboard::model::Inventory {
-                        id: oink_foundation::content::OfferId {
-                            clip: oink_foundation::content::ClipId { origin: a.id(), seq: 1 },
-                            generation: 1,
-                        },
-                        platform: oink_foundation::clipboard::ClipPlatform::Mac,
-                        items: vec![],
-                        roots: vec![],
-                    })
-                    .unwrap()
-                    .write(),
-                ),
-                (7, 0u64.write()),
-            ]
-            .into(),
-        )
-        .unwrap(),
-    );
-    let offer = oink_protocol::v1::frame::encode(&offer, oink_protocol::v1::limits::RELIABLE_FRAME).unwrap();
-    send.post(offer.as_slice()).unwrap();
-    let (receive, _) = inbound(&mut port).await.accept(
-        QueueSpec::reliable(StreamKind::Clipboard).1,
-        QueueSpec::datagram(StreamKind::Clipboard),
-    );
-    timeout(Duration::from_secs(4), async {
-        loop {
-            loop {
-                match send.post(offer.as_slice()) {
-                    Ok(()) => {}
-                    Err(PostError::Full) => break,
-                    error => panic!("clipboard stalled unexpectedly: {error:?}"),
-                }
-            }
-            let receive_full = b.stream_counters().iter().any(|counter| {
-                counter.stream == receive.id()
-                    && counter.depth == u32::from(QueueSpec::reliable(StreamKind::Clipboard).1.messages)
-            });
-            if receive_full {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    (send, receive, port)
-}
-
 #[test]
 fn quic_reader_resend_reopens_only_the_writer_and_reuses_the_retained_opening() {
     crate::test_watchdog::run(
@@ -193,7 +110,7 @@ async fn quic_reader_resend_reopens_only_the_writer_and_reuses_the_retained_open
         QueueSpec::reliable(StreamKind::Input).1,
         QueueSpec::datagram(StreamKind::Input),
     );
-    for index in 0..5 {
+    for index in 0..crate::streams::input::OPENING_MESSAGES {
         let bytes = timeout(Duration::from_secs(4), b_read.next()).await.unwrap().unwrap();
         assert!(opening_at(index, &decode(&bytes).unwrap()));
     }
@@ -225,9 +142,6 @@ async fn quic_reader_resend_reopens_only_the_writer_and_reuses_the_retained_open
         peer_os: Os::Windows,
     });
     attach(&mut h, b.id()).await;
-    // This accepted B0 has a full receive queue and no ordinary consumer. Input
-    // detach/reopen/reattach must progress on the same real QUIC connection.
-    let (_blocked_send, blocked_receive, _blocked_port) = stall_clipboard(&a, &b, ac.link).await;
     b.close_stream(b_read.id(), StreamCode::Resend);
     let closed = timeout(Duration::from_secs(4), async {
         loop {
@@ -253,10 +167,6 @@ async fn quic_reader_resend_reopens_only_the_writer_and_reuses_the_retained_open
     assert_eq!(h.driver.pairs[&b.id()].inbound.as_ref().unwrap().0.id(), retained);
     assert_eq!(b_write.id().tag.ordinal, 1);
     assert!(h.driver.shared.status.load().peers[0].online);
-    assert!(b.stream_counters().iter().any(|counter| {
-        counter.stream == blocked_receive.id()
-            && counter.depth == u32::from(QueueSpec::reliable(StreamKind::Clipboard).1.messages)
-    }));
     drop(h);
     tokio::join!(a.stop(), b.stop());
 }

@@ -8,12 +8,9 @@ members = [
     "crates/oink-update",
     "crates/oink-display",
     "crates/oink-routing",
-    "crates/oink-clipboard",
     "crates/oink-network",
     "crates/oink-protocol",
     "crates/oink-agent",
-    "crates/oink-telemetry",
-    "crates/oink-crash",
     "crates/oink-audio",
     "crates/oink-autostart",
     "apps/oink/src-tauri",
@@ -36,12 +33,9 @@ oink-input = { path = "crates/oink-input" }
 oink-locator = { path = "crates/oink-locator" }
 oink-display = { path = "crates/oink-display" }
 oink-routing = { path = "crates/oink-routing" }
-oink-clipboard = { path = "crates/oink-clipboard" }
 oink-network = { path = "crates/oink-network" }
 oink-protocol = { path = "crates/oink-protocol" }
 oink-agent = { path = "crates/oink-agent" }
-oink-telemetry = { path = "crates/oink-telemetry" }
-oink-crash = { path = "crates/oink-crash" }
 oink-audio = { path = "crates/oink-audio" }
 oink-autostart = { path = "crates/oink-autostart" }
 

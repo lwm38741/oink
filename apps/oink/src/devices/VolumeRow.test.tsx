@@ -13,7 +13,7 @@ afterEach(cleanup);
 const device: Device = {
   id:'peer', name:'Peer', os:'win', group:'online', ip:'', port:0, latency:null,
   lastSeen:null, cursor:'remote', screen:'shared', mouse:'shared', keyboard:'shared',
-  clipboard:'shared', gameMode:'auto',
+   gameMode:'auto',
   speaker:{mode:'forwarding', volume:80, volumeKnown:true, mutedKnown:true, muted:false},
 };
 it.each([

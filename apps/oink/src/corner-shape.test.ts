@@ -12,7 +12,7 @@ function styles(directory: string): string[] {
 
 describe('WebKit corner registration', () => {
   it('registers every shape override, including round and inherited shapes', () => {
-    let count = 0;
+    const shapes = new Set<string>();
     for (const path of styles(fileURLToPath(new URL('.', import.meta.url)))) {
       const css = readFileSync(path, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
       for (const block of css.matchAll(/\{([^{}]*)\}/g)) {
@@ -20,13 +20,13 @@ describe('WebKit corner registration', () => {
         declarations.forEach((declaration, index) => {
           const shape = /^corner-shape\s*:\s*(.+)$/.exec(declaration);
           if (!shape) return;
-          count++;
+          shapes.add(shape[1].trim());
           // WebKit drops corner-shape. Without its non-inherited marker an
           // app override can retain the library Button's round fallback shape.
           expect(declarations[index + 1], `${path}: ${declaration}`).toBe(`--ok-shape: ${shape[1].trim()}`);
         });
       }
     }
-    expect(count).toBeGreaterThan(30);
+    expect([...shapes]).toEqual(expect.arrayContaining(['round','inherit','var(--ok-corner)']));
   });
 });

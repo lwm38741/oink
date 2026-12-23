@@ -2,7 +2,6 @@ export type * from '../../../../crates/oink-agent/src/api/pairing';
 import type * as P from '../../../../crates/oink-agent/src/api/pairing';
 import { call } from './client';
 export const pairProblem=(code:number,stage=0):P.PairProblem=>({code,stage,retry_after_ms:null,attempts_left:null,winner:null,needed:null,limit:null,protocol_code:null,limit_kind:null,cause:null});
-let onboardingPolicy: Promise<unknown> = Promise.resolve();
 export class PairFailure extends Error { constructor(readonly problem:P.PairProblem) {super(`PairProblem:${problem.code}`);} }
 async function pairCall<R>(method:string,params?:Record<string,unknown>):Promise<R> {
   const reply=await call<R|{type:'problem';problem:P.PairProblem}>(method,params);
@@ -13,11 +12,6 @@ export const pairingApi = {
   nearby: () => pairCall<P.NearbySnapshot>('nearby'),
   refresh: (operation_id: string) => pairCall<P.Accepted>('refresh_nearby',{operation_id}),
   pairings: () => pairCall<P.PairingSnapshot>('pairings'),
-  onboardingConnect: (active: boolean): Promise<null> => {
-    const result = onboardingPolicy.catch(() => {}).then(() => pairCall<null>('set_onboarding_connect', { active }));
-    onboardingPolicy = result;
-    return result;
-  },
   query: (operation_id:string,generation:string,ip:string,port:number) => pairCall<P.Accepted>('query_pairing_address',{operation_id,generation,ip,port}),
   release: (query_id:string,generation:string) => pairCall<null>('release_pairing_query',{query_id,generation}),
   start: (operation_id:string,target:P.PairTarget) => pairCall<P.Started>('start_pairing',{operation_id,target}),

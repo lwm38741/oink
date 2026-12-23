@@ -125,9 +125,9 @@ impl ReceiveEvents {
             });
         }
     }
-    pub fn summary(&mut self, peer: oink_foundation::DeviceId, profile: oink_audio::negotiation::Profile) -> bool {
+    pub fn summary(&mut self, peer: oink_foundation::DeviceId, _profile: oink_audio::negotiation::Profile) -> bool {
         let report_now = Instant::now();
-        let report_window = self
+        let _report_window = self
             .report_started
             .replace(report_now)
             .map(|at| report_now.saturating_duration_since(at).as_micros() as u64);
@@ -139,20 +139,7 @@ impl ReceiveEvents {
         let late_events = (late_count > 0).then_some(std::mem::take(&mut self.late_events));
         let quic_to_dispatch = self.dispatch.take();
         let dispatch_to_insertion = self.insertion.take();
-        if let Some(window) = report_window {
-            crate::telemetry::projections::audio_histogram(
-                oink_telemetry::Metric::AudioReceiveDispatch,
-                profile,
-                quic_to_dispatch.buckets,
-                window,
-            );
-            crate::telemetry::projections::audio_histogram(
-                oink_telemetry::Metric::AudioDispatchInsert,
-                profile,
-                dispatch_to_insertion.buckets,
-                window,
-            );
-        }
+
         super::report::submit(move || {
             tracing::debug!(
                 ?peer,

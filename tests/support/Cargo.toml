@@ -7,9 +7,8 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["clipboard", "input", "network"]
+default = ["input", "network"]
 network = ["dep:oink-network"]
-clipboard = ["dep:oink-clipboard"]
 input = ["dep:oink-input"]
 protocol = ["dep:oink-protocol", "dep:serde_json"]
 
@@ -25,7 +24,6 @@ required-features = ["protocol"]
 oink-network = { workspace = true, optional = true, features = ["test-support"] }
 oink-input = { path = "../../crates/oink-input", optional = true }
 oink-foundation = { path = "../../crates/oink-foundation" }
-oink-clipboard = { workspace = true, optional = true }
 oink-protocol = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 

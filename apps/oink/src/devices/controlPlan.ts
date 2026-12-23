@@ -74,6 +74,6 @@ export function controlObservation(cards:DeviceCardsView|null,device:string,acti
       ?s?.cursor.lockedDevice===device||s?.cursor.icon==='locked'
       :!!s&&s.cursor.lockedDevice!==device&&s.cursor.icon!=='locked'&&s.screen.configuredMode===(desired==='shared'?'shared':'local')};
     case 'keyboard':return {token,intermediate:!!s?.keyboard.disabled&&desired!=='disabled'&&s.keyboard.configuredMode!==desired,matches:!!s&&(desired==='disabled'?s.keyboard.disabled===true:!s.keyboard.disabled&&s.keyboard.configuredMode===desired)};
-    case 'mouse':case 'clipboard':return {token,matches:s?.[action.resource].icon===desired};
+    case 'mouse':return {token,matches:s?.[action.resource].icon===desired};
   }
 }

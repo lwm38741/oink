@@ -40,8 +40,7 @@ fn option_value(edit: &CardOptionEdit) -> RawValue {
             SharingMode::Disabled => 2u32,
         }
         .write(),
-        CardOptionEdit::ClipboardEnabled(v)
-        | CardOptionEdit::ForwardingEnabled(v)
+        CardOptionEdit::ForwardingEnabled(v)
         | CardOptionEdit::KeyboardDisabled(v)
         | CardOptionEdit::ScreenShared(v)
         | CardOptionEdit::AudioExitClaim(v)

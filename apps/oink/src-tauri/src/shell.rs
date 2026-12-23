@@ -272,7 +272,7 @@ fn builder(app: &AppHandle, view: View) -> WebviewWindowBuilder<'_, tauri::Wry, 
     // App URLs preserve the query in both devUrl and the embedded asset protocol.
     let path = format!("index.html?view={}", view.label());
     let builder = WebviewWindowBuilder::new(app, view.label(), WebviewUrl::App(path.into()))
-        .title("Oink")
+        .title("KVM Lite")
         .initialization_script(crate::app::ERROR_REPORTER)
         .initialization_script(crate::system_locale::initialization_script());
     #[cfg(windows)]
@@ -315,58 +315,30 @@ fn create_normal(app: &AppHandle, view: View) -> tauri::Result<()> {
     debug_assert!(view.normal());
     #[cfg(target_os = "macos")]
     {
-        crate::app_icon::dock(app, true);
         app.set_activation_policy(tauri::ActivationPolicy::Regular)?;
-        crate::app_icon::dock(app, true);
     }
     let label = view.label();
     let created = app.get_webview_window(label).is_none();
     if created {
         tracing::info!(view = label, "creating product window");
-        let (width, height) = match view {
-            View::Main => (1040.0, 680.0),
-            View::About => (360.0, 500.0),
-            View::Quit => (480.0, 320.0),
-            View::Panel => unreachable!(),
-        };
-        // The transparent gutter contains only the web silhouette's shadow.
-        // Keep the actual product content at its original size/minimum.
-        let gutter = if view == View::Main { 24.0 } else { 0.0 };
+        let (width, height) = (1040.0, 680.0);
+        let gutter = 24.0;
         let builder = builder(app, view)
             .inner_size(width + gutter * 2.0, height + gutter * 2.0)
             .center()
             .visible(false)
             .focused(false);
-        let builder = if view == View::Main {
-            builder
-                .visible(false)
-                // Tauri/Wry clears both the native backing and WebView backing
-                // (including WKWebView drawsBackground/underPageBackgroundColor).
-                // Disabling the system shadow avoids a rounded rectangle behind
-                // the CSS superellipse. About keeps its ordinary native frame.
-                .transparent(true)
-                .background_color(tauri::window::Color(0, 0, 0, 0))
-                .shadow(false)
-        } else {
-            builder
-                .resizable(false)
-                .maximizable(false)
-                .minimizable(view != View::About)
-        };
+        // The custom frame draws its own shadow. Native tiling on macOS
+        // uses the lower bound, while manual resize follows the edge tracker.
+        let builder = builder
+            .transparent(true)
+            .background_color(tauri::window::Color(0, 0, 0, 0))
+            .shadow(false)
+            .disable_drag_drop_handler();
         #[cfg(target_os = "macos")]
-        let builder = if view == View::Main {
-            // Native tiling uses these minimums. The visible-edge tracker
-            // preserves the larger limit for an ordinary manual resize.
-            builder.min_inner_size(640.0, 480.0)
-        } else {
-            builder
-        };
+        let builder = builder.min_inner_size(640.0, 480.0);
         #[cfg(windows)]
-        let builder = if view == View::Main {
-            builder.min_inner_size(820.0 + gutter * 2.0, 560.0 + gutter * 2.0)
-        } else {
-            builder
-        };
+        let builder = builder.min_inner_size(820.0 + gutter * 2.0, 560.0 + gutter * 2.0);
         #[cfg(target_os = "macos")]
         let builder = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -376,15 +348,7 @@ fn create_normal(app: &AppHandle, view: View) -> tauri::Result<()> {
             // produces different visible centres on macOS 14 and 26.
             .traffic_light_position(tauri::LogicalPosition::new(18.0 + gutter, 24.0 + gutter));
         #[cfg(windows)]
-        let builder = builder.decorations(view == View::About).shadow(view != View::Main);
-        #[cfg(windows)]
-        let builder = if view == View::Main {
-            // Our receiver follows late/reparented browser HWNDs. Wry 0.57's
-            // one-shot registration races those windows on Windows 11.
-            builder.disable_drag_drop_handler()
-        } else {
-            builder
-        };
+        let builder = builder.decorations(false);
         let generation = app.state::<Shell>().window_ready.lock().unwrap().begin_creation(label);
         let builder = builder.initialization_script(format!(
             "Object.defineProperty(window, '__OINK_WINDOW_GENERATION__', {{value: {generation}}});"
@@ -396,15 +360,8 @@ fn create_normal(app: &AppHandle, view: View) -> tauri::Result<()> {
                 return Err(error);
             }
         };
-        #[cfg(windows)]
-        if view == View::Main {
-            crate::local_drop_windows::attach(&window)?;
-        }
         #[cfg(target_os = "macos")]
-        if view == View::Main {
-            crate::main_window_macos::prepare(&window)?;
-            crate::local_drop::attach(&window)?;
-        }
+        crate::main_window_macos::prepare(&window)?;
         // React first acknowledges committed DOM/theme and fonts. On macOS,
         // show_normal then waits for WebKit's native drawing barrier while the
         // window remains ordered out; hidden rAF is not a drawing barrier.
@@ -412,7 +369,7 @@ fn create_normal(app: &AppHandle, view: View) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(label) {
         tracing::info!(view = label, "product window prepared");
         #[cfg(windows)]
-        return finish_normal_windows(app, window, created, created && view == View::Main);
+        return finish_normal_windows(app, window, created, created);
         #[cfg(target_os = "macos")]
         {
             let reveal = {
@@ -485,8 +442,6 @@ fn show_normal(_app: &AppHandle, window: &tauri::WebviewWindow) -> tauri::Result
     if window.is_visible()? && window.is_focused()? {
         return Ok(());
     }
-    #[cfg(windows)]
-    crate::app_icon::prepare_window(_app, window);
     #[cfg(not(windows))]
     window.unminimize()?;
     #[cfg(target_os = "macos")]
@@ -574,9 +529,6 @@ pub fn sync_activation(app: &AppHandle) {
         } else {
             tauri::ActivationPolicy::Accessory
         };
-        if normal {
-            crate::app_icon::dock(app, true);
-        }
         if let Err(error) = app.set_activation_policy(policy) {
             tracing::error!(%error, "activation policy failed");
         }
@@ -607,7 +559,6 @@ pub fn shutdown(app: &AppHandle) {
     if let Some(remote) = &app.state::<crate::app::Backend>().remote {
         remote.stop_following();
     }
-    crate::app::shutdown_capture(app);
 }
 
 #[cfg(windows)]

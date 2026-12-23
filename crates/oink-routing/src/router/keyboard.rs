@@ -133,8 +133,8 @@ impl Router {
         if self.cfg.os != Os::MacOS || !self.fn_sync_held || !self.keyboard.down.iter().copied().any(fn_row_key) {
             return;
         }
-        // macOS can translate the same F-row gesture into a function or NX media
-        // key before our session tap sees it. Retire only this source's mapped Fn
+        // macOS can translate a function row gesture or Fn+Delete into its
+        // final key before our tap. Retire only this source's mapped Fn
         // contribution, before routing that key; do not synthesize native Fn UP
         // or try to undo the system's local action. The dropped route keeps Fn
         // repeats and crossings from restoring it until a fresh physical press.
@@ -370,7 +370,7 @@ impl Router {
 }
 
 fn fn_row_key(code: KeyCode) -> bool {
-    (code.page() == KeyCode::PAGE_KEYBOARD && matches!(code.usage(), 0x3a..=0x45))
+    (code.page() == KeyCode::PAGE_KEYBOARD && matches!(code.usage(), 0x3a..=0x45 | 0x4c))
         || code.is_brightness()
         || code.is_volume()
         || (code.page() == KeyCode::PAGE_CONSUMER && matches!(code.usage(), 0xcd | 0xb3..=0xb6))

@@ -1,18 +1,12 @@
 #![cfg(debug_assertions)]
 //! Link scenarios: several complete backends in one process over
-//! real loopback QUIC/TLS/TCP with fake input, clipboard and display backends and temporary
+//! real loopback QUIC/TLS/TCP with fake input and display backends and temporary
 //! state directories. Nothing here touches an installed Oink or injects native input.
 use oink_agent as test_agent;
 mod common;
-#[path = "link_scenarios/pause.rs"]
-mod pause;
-#[path = "link_scenarios/received.rs"]
-mod received;
 
-use oink_agent::api::{AgentApi, FileTransferPhase, Placement, ScreenKey};
+use oink_agent::api::{AgentApi, Placement, ScreenKey};
 use oink_agent::node::{Node, NodeOptions};
-use oink_clipboard::{ClipData, Sensitivity};
-use oink_display::wallpaper::{DisplayWallpaper, Thumbnail};
 use oink_display::{ChangeHandler, DisplayBackend, DisplayError};
 use oink_foundation::display::DisplayInfo;
 use oink_foundation::input::{CaptureMode, CapturedEvent, InjectEvent, InputEvent, KeyCode, SourceKind};
@@ -20,7 +14,6 @@ use oink_foundation::{DeviceId, Point, Rect, Size};
 use oink_input::InputBackend;
 use oink_network::NetworkConfig;
 use oink_network::link::{Disconnect, LinkPath};
-use oink_test_support::clipboard::FakeClipboard;
 use oink_test_support::input::{FakeInput, PendingMode};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -43,22 +36,13 @@ fn display(key: &str) -> DisplayInfo {
 
 /// Fake display backend: enumeration and native notifications are independently driven.
 struct Displays {
-    key: String,
     current: Mutex<Vec<DisplayInfo>>,
     changes: Mutex<Vec<ChangeHandler>>,
-    fill: Mutex<u8>,
-    handlers: Mutex<Vec<ChangeHandler>>,
 }
 impl Displays {
     fn set_displays(&self, displays: Vec<DisplayInfo>) {
         *self.current.lock().unwrap() = displays;
         for handler in self.changes.lock().unwrap().clone() {
-            handler();
-        }
-    }
-    fn set_wallpaper(&self, fill: u8) {
-        *self.fill.lock().unwrap() = fill;
-        for handler in self.handlers.lock().unwrap().iter() {
             handler();
         }
     }
@@ -71,28 +55,11 @@ impl DisplayBackend for Displays {
         self.changes.lock().unwrap().push(handler);
         Ok(())
     }
-    fn wallpapers(&self) -> Option<Vec<DisplayWallpaper>> {
-        let mut jpeg = vec![0xFF, 0xD8];
-        jpeg.resize(20_000, *self.fill.lock().unwrap());
-        Some(vec![DisplayWallpaper {
-            key: self.key.clone(),
-            thumbnail: Thumbnail {
-                width: 480,
-                height: 300,
-                jpeg,
-            },
-        }])
-    }
-    fn watch_wallpaper(&self, on_change: ChangeHandler) -> Result<(), DisplayError> {
-        self.handlers.lock().unwrap().push(on_change);
-        Ok(())
-    }
 }
 
 struct Dev {
     node: Node,
     input: FakeInput,
-    clip: Arc<FakeClipboard>,
     displays: Arc<Displays>,
     dir: PathBuf,
     name: String,
@@ -116,29 +83,6 @@ async fn start_on(root: &Path, name: &str, port: u16) -> Dev {
     start_config(root, name, net).await
 }
 async fn start_config(root: &Path, name: &str, net: NetworkConfig) -> Dev {
-    start_config_with_received(root, name, net, None).await
-}
-async fn start_config_with_received(
-    root: &Path,
-    name: &str,
-    net: NetworkConfig,
-    received: Option<Arc<received::ReadGate>>,
-) -> Dev {
-    start_config_with_clipboard(root, name, net, move |clip| {
-        if let Some(gate) = received {
-            Arc::new(received::Clipboard::new(clip, gate))
-        } else {
-            clip
-        }
-    })
-    .await
-}
-async fn start_config_with_clipboard(
-    root: &Path,
-    name: &str,
-    net: NetworkConfig,
-    clipboard: impl FnOnce(Arc<FakeClipboard>) -> Arc<dyn oink_clipboard::ClipboardBackend>,
-) -> Dev {
     let dir = root.join(name);
     let port = net.port;
     let input = FakeInput::new();
@@ -146,30 +90,24 @@ async fn start_config_with_clipboard(
         input.set_capture_tier(oink_foundation::realtime::Tier::Realtime);
     }
     input.set_cursor(Point::new(800.0, 500.0));
-    let clip = Arc::new(FakeClipboard::new());
     let displays = Arc::new(Displays {
-        key: name.into(),
         current: Mutex::new(vec![display(name)]),
         changes: Mutex::default(),
-        fill: Mutex::new(name.as_bytes()[0]),
-        handlers: Mutex::default(),
     });
     let node = Node::start_with_fake_platform(NodeOptions {
         net,
         input: Arc::new(input.clone()),
         displays: vec![display(name)],
         display_backend: Some(displays.clone()),
-        clipboard: Some(clipboard(clip.clone())),
         mode_switch_in_callback: true,
         capture_reports_key_repeat: false,
-        cursor_trail: false,
+        native_surfaces: false,
     })
     .await
     .unwrap_or_else(|e| panic!("start {name}: {e:#}"));
     Dev {
         node,
         input,
-        clip,
         displays,
         dir,
         name: name.into(),
@@ -211,12 +149,10 @@ async fn row(devs: &[&Dev]) {
         })
         .collect::<Vec<_>>();
     let end = Instant::now() + Duration::from_secs(15);
-    // Auto-save also needs owner visibility. The retained layout can arrive
-    // before those Facts or the target catalog; neither a retained source
-    // snapshot nor input sharing alone makes this command ready.
+    // Screen geometry and owner facts can arrive on separate turns.
     while !devs
         .iter()
-        .all(|d| d.node.layout().0.screens.len() == devs.len() && common::profile_layout_ready(&d.node))
+        .all(|d| d.node.layout().0.screens.len() == devs.len() && common::layout_ready(&d.node))
     {
         assert!(
             Instant::now() < end,
@@ -376,24 +312,6 @@ async fn type_and_check(from: &Dev, to: &Dev, count: u32, what: &str) {
     assert_eq!(got, expected, "{what}: keys injected on {}", to.name);
 }
 
-async fn clipboard_reaches(from: &Dev, to: &Dev, text: &str) {
-    from.clip.copy(vec![ClipData::Text(text.into())], Sensitivity::Normal);
-    let clip = to.clip.clone();
-    let expected = vec![ClipData::Text(text.into())];
-    wait_for(&format!("clipboard text {text:?} on {}", to.name), 10.0, || {
-        clip.items() == expected
-    })
-    .await;
-}
-
-fn wallpaper_seen(node: &Node, of: &Node) -> Option<String> {
-    node.wallpapers(false)
-        .unwrap()
-        .into_iter()
-        .find(|w| w.key.device.0 == of.id())
-        .map(|w| w.rev)
-}
-
 fn path_to(node: &Node, peer: &Node) -> Option<LinkPath> {
     node.links().ok()?.links().by_peer(peer.id()).map(|l| l.path)
 }
@@ -532,16 +450,16 @@ async fn relayed_trio(root: &Path) -> (Dev, Dev, Dev) {
 // ───────────── 1. three devices, one reachable only via relay ─────────────
 
 #[test]
-fn relay_only_peer_gets_input_clipboard_wallpaper_and_diagnostics() {
+fn relay_only_peer_gets_input_without_injecting_on_relay() {
     common::watchdog::run(
         module_path!(),
-        "relay_only_peer_gets_input_clipboard_wallpaper_and_diagnostics",
+        "relay_only_peer_gets_input_without_injecting_on_relay",
         Some(4),
-        relay_only_peer_gets_input_clipboard_wallpaper_and_diagnostics_scenario(),
+        relay_only_peer_gets_input_without_injecting_on_relay_scenario(),
     );
 }
 
-async fn relay_only_peer_gets_input_clipboard_wallpaper_and_diagnostics_scenario() {
+async fn relay_only_peer_gets_input_without_injecting_on_relay_scenario() {
     let root = tempfile::tempdir().unwrap();
     let (a, b, r) = relayed_trio(root.path()).await;
     row(&[&r, &a, &b]).await;
@@ -550,34 +468,6 @@ async fn relay_only_peer_gets_input_clipboard_wallpaper_and_diagnostics_scenario
     cross(&a, &b, 1.0).await;
     type_and_check(&a, &b, 40, "relayed typing").await;
     assert!(keys(&r.input).is_empty(), "the relay must not inject forwarded keys");
-
-    // Clipboard in both directions, small and large (Low operation through the relay).
-    clipboard_reaches(&a, &b, "relayed a to b").await;
-    clipboard_reaches(&b, &a, "relayed b to a").await;
-    let png: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
-    a.clip.copy(vec![ClipData::Png(png.clone())], Sensitivity::Normal);
-    let clip = b.clip.clone();
-    wait_for("relayed image on B", 15.0, || {
-        clip.items() == vec![ClipData::Png(png.clone())]
-    })
-    .await;
-
-    // Wallpaper: initial copy and a later change.
-    wait_for("B has A's wallpaper", 15.0, || {
-        wallpaper_seen(&b.node, &a.node).is_some()
-    })
-    .await;
-    let before = wallpaper_seen(&b.node, &a.node).unwrap();
-    a.displays.set_wallpaper(0x33);
-    wait_for("B sees A's new wallpaper", 15.0, || {
-        wallpaper_seen(&b.node, &a.node).is_some_and(|rev| rev != before)
-    })
-    .await;
-
-    // Save-time diagnostics collection crosses the relay.
-    let bundle = api(&b.node, |n| n.export_diagnostics()).await.unwrap();
-    assert_eq!(bundle.included_device_count, Some(3));
-    assert_eq!(bundle.cutoff_complete, Some(true));
     assert!(matches!(path_to(&a.node, &b.node), Some(LinkPath::Relayed { .. })));
     shutdown(vec![a, b, r]).await;
 }
@@ -633,7 +523,6 @@ async fn single_device_pairs_into_existing_group_in_both_directions_scenario() {
     row(&[&c, &b, &a, &d]).await;
     cross(&c, &b, 1.0).await;
     type_and_check(&c, &b, 10, "new member drives old member").await;
-    clipboard_reaches(&d, &c, "between the two new members").await;
     shutdown(vec![a, b, c, d]).await;
 }
 
@@ -805,8 +694,6 @@ async fn link_drop_releases_keys_and_every_module_stream_comes_back_scenario() {
                 .any(|d| d.device == a.node.id())
     })
     .await;
-    wait_for("initial wallpaper", 10.0, || wallpaper_seen(&b.node, &a.node).is_some()).await;
-    clipboard_reaches(&a, &b, "before the drop").await;
 
     for round in 0..3 {
         cross(&a, &b, 1.0).await;
@@ -883,9 +770,6 @@ async fn link_drop_releases_keys_and_every_module_stream_comes_back_scenario() {
         }
         assert!(local_pointer_ready(&a), "pointer came back to A in native Local mode");
 
-        // Clipboard both ways, audio control, wallpaper, diagnostics.
-        clipboard_reaches(&a, &b, &format!("a to b after drop {round}")).await;
-        clipboard_reaches(&b, &a, &format!("b to a after drop {round}")).await;
         wait_for("audio devices after reconnect", 10.0, || {
             a.node
                 .audio_status()
@@ -901,149 +785,7 @@ async fn link_drop_releases_keys_and_every_module_stream_comes_back_scenario() {
                     .any(|d| d.device == a.node.id())
         })
         .await;
-        let before = wallpaper_seen(&b.node, &a.node);
-        a.displays.set_wallpaper(0x40 + round as u8);
-        wait_for("wallpaper change after reconnect", 10.0, || {
-            wallpaper_seen(&b.node, &a.node) != before
-        })
-        .await;
-        for dev in [&a, &b] {
-            key(&dev.input, 0x2C, true);
-            key(&dev.input, 0x2C, false);
-            let bundle = api(&dev.node, |n| n.export_diagnostics()).await.unwrap();
-            assert_eq!(bundle.included_device_count, Some(2));
-            assert_eq!(bundle.cutoff_complete, Some(true));
-        }
     }
-    shutdown(vec![a, b]).await;
-}
-
-#[test]
-fn file_transfer_interrupted_by_link_drop_completes_after_reconnect() {
-    common::watchdog::run(
-        module_path!(),
-        "file_transfer_interrupted_by_link_drop_completes_after_reconnect",
-        Some(4),
-        file_transfer_interrupted_by_link_drop_completes_after_reconnect_scenario(),
-    );
-}
-
-async fn file_transfer_interrupted_by_link_drop_completes_after_reconnect_scenario() {
-    let root = tempfile::tempdir().unwrap();
-    let a = start(root.path(), "alpha").await;
-    const VERIFIED: u64 = 1024 * 1024;
-    let (gate, entered, resume) = received::ReadGate::new(VERIFIED);
-    // This scenario tests real transport/resume with a private file-backed
-    // NativeFiles model. It makes no claim about OS provider hydration.
-    let b = start_config_with_received(
-        root.path(),
-        "beta",
-        oink_test_support::network_config(root.path().join("beta"), "beta", 0),
-        Some(gate.clone()),
-    )
-    .await;
-    common::pair(&a.node, &b.node).await;
-    let source = a.dir.join("source.bin");
-    let bytes: Vec<u8> = (0..24_000_000u32)
-        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
-        .collect();
-    std::fs::write(&source, &bytes).unwrap();
-    let files = vec![oink_clipboard::FileEntry {
-        path: "big.bin".into(),
-        size: bytes.len() as u64,
-        is_dir: false,
-        modified_ms: None,
-        local_path: Some(source.clone()),
-    }];
-    a.clip.copy(vec![ClipData::Files(files)], Sensitivity::Normal);
-    // Observe demand after native descriptor publication, deliberately missing
-    // the transient Pending state. descriptor_nodes() calls Remote::preparing(),
-    // which reports Downloading before any file bytes are requested. Waiting
-    // for Pending races that metadata work and can never finish once it wins.
-    wait_for(
-        "native file demand published after descriptor preparation",
-        10.0,
-        || {
-            b.clip.contents().is_some()
-                && b.node
-                    .clipboard_transfer()
-                    .unwrap()
-                    .is_some_and(|progress| progress.phase == FileTransferPhase::Downloading)
-        },
-    )
-    .await;
-    assert!(
-        gate.offsets().is_empty(),
-        "descriptor preparation must not read file payload"
-    );
-    assert_eq!(b.node.clipboard_transfer().unwrap().unwrap().done, 0);
-    b.node.fetch_clipboard_files().unwrap();
-    let (stopped_at, received_path) =
-        tokio::task::spawn_blocking(move || entered.recv_timeout(Duration::from_secs(10)).unwrap())
-            .await
-            .unwrap();
-    assert_eq!(
-        stopped_at, VERIFIED,
-        "receiver pauses before requesting the next linked-file block"
-    );
-    wait_for("receiver verified the first payload block", 10.0, || {
-        b.node
-            .clipboard_transfer()
-            .unwrap()
-            .is_some_and(|progress| progress.done >= VERIFIED && progress.done < bytes.len() as u64)
-    })
-    .await;
-    // The read checkpoint identifies the actual consumer's destination. Current
-    // clipboard items can already belong to a later native publication, even
-    // for this same offer, and that new copy is not the active download.
-    let links = b.node.links().unwrap();
-    let source_device = a.node.id();
-    let interrupted = links.links().by_peer(source_device).unwrap().link;
-    links.disconnect(interrupted, Disconnect::ControlStreamFailed);
-    wait_for("old link retires while the payload reader is blocked", 10.0, || {
-        links
-            .links()
-            .by_peer(source_device)
-            .is_none_or(|link| link.link != interrupted)
-    })
-    .await;
-    // Force the later publication to win while the original reader is blocked.
-    // Looking up its destination in b.clip.items() would now wait for the wrong
-    // file even when the original download completes with all bytes intact.
-    common::watchdog::until("reconnect republishes a different native received copy", || {
-        b.clip.items().iter().any(|data| match data {
-            ClipData::Files(files) => files
-                .iter()
-                .any(|file| file.local_path.as_ref().is_some_and(|path| path != &received_path)),
-            _ => false,
-        })
-    })
-    .await;
-    resume.send(()).unwrap();
-    let end = Instant::now() + Duration::from_secs(40);
-    let received = loop {
-        if received_path.is_file() {
-            break received_path.clone();
-        }
-        assert!(
-            Instant::now() < end,
-            "file never arrived after the reconnect: transfer={:?}, link={:?}, last read={:?}, partial={:?}",
-            b.node.clipboard_transfer().unwrap(),
-            path_to(&b.node, &a.node),
-            gate.offsets().last(),
-            std::fs::metadata(received_path.with_extension("partial")).map(|m| m.len())
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    assert!(
-        gate.offsets().iter().any(|offset| *offset > VERIFIED),
-        "linked reader continues beyond its verified offset after reconnect"
-    );
-    assert_ne!(links.links().by_peer(source_device).unwrap().link, interrupted);
-    assert!(
-        std::fs::read(received).unwrap() == bytes,
-        "received file differs from the source"
-    );
     shutdown(vec![a, b]).await;
 }
 
@@ -1065,7 +807,6 @@ async fn pause_and_resume_from_either_side_restore_every_stream_scenario() {
     let b = start(root.path(), "beta").await;
     common::pair(&a.node, &b.node).await;
     row(&[&a, &b]).await;
-    wait_for("initial wallpaper", 10.0, || wallpaper_seen(&b.node, &a.node).is_some()).await;
     // (who pauses, who resumes). Two cycles exceed the failure-backoff ladder
     // that normal native safety-fence closes used to accumulate. Every round
     // must retain its authenticated link, even without a ten-second idle gap.
@@ -1075,14 +816,6 @@ async fn pause_and_resume_from_either_side_restore_every_stream_scenario() {
         .take(8)
         .enumerate()
     {
-        // Drain the previous wallpaper transfer before taking a negative pause
-        // snapshot. Input readiness alone does not acknowledge Low delivery.
-        let prior = blake3::hash(&a.displays.wallpapers().unwrap()[0].thumbnail.jpeg).to_hex()[..16].to_string();
-        wait_for("current wallpaper stored before pause", 10.0, || {
-            wallpaper_seen(&a.node, &a.node).as_ref() == Some(&prior)
-                && wallpaper_seen(&b.node, &a.node).as_ref() == Some(&prior)
-        })
-        .await;
         cross(&a, &b, 1.0).await;
         key(&a.input, 0x51, true);
         wait_for("held key on B", 5.0, || keys(&b.input).last() == Some(&(0x51, true))).await;
@@ -1115,36 +848,13 @@ async fn pause_and_resume_from_either_side_restore_every_stream_scenario() {
             common::input_id(&a.node, b.node.id()).is_none() && common::input_id(&b.node, a.node.id()).is_none()
         })
         .await;
-        // While paused nothing is forwarded and the clipboard does not sync.
+        // While paused nothing is forwarded.
         let before = keys(&b.input).len();
         key(&a.input, 0x53, true);
         key(&a.input, 0x53, false);
-        b.clip
-            .copy(vec![ClipData::Text(format!("b keeps {round}"))], Sensitivity::Normal);
-        a.clip.copy(
-            vec![ClipData::Text(format!("paused copy {round}"))],
-            Sensitivity::Normal,
-        );
-        let stale_wallpaper = wallpaper_seen(&b.node, &a.node);
-        a.displays.set_wallpaper(0x60 + round as u8);
-        let current = blake3::hash(&a.displays.wallpapers().unwrap()[0].thumbnail.jpeg).to_hex()[..16].to_string();
-        // Wait for the source's actual image read, rather than assuming its
-        // 500ms settling timer and blocking read finished inside a 600ms sleep.
-        wait_for("paused wallpaper source captured current image", 10.0, || {
-            wallpaper_seen(&a.node, &a.node).as_ref() == Some(&current)
-        })
-        .await;
+        // Allow queued input a round trip before asserting no remote delivery.
+        tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(keys(&b.input).len(), before, "no keys while paused");
-        assert_eq!(b.clip.items(), vec![ClipData::Text(format!("b keeps {round}"))]);
-        if pauser.node.id() == a.node.id() {
-            assert_eq!(wallpaper_seen(&b.node, &a.node), stale_wallpaper);
-        } else {
-            wait_for("paused receiver accepts wallpaper state", 10.0, || {
-                wallpaper_seen(&b.node, &a.node).as_ref() == Some(&current)
-            })
-            .await;
-        }
-
         if resumer.node.id() == pauser.node.id() {
             api(&resumer.node, move |node| {
                 node.set_local_paused(format!("00000000-0000-4000-9000-{round:012x}"), false)
@@ -1198,10 +908,6 @@ async fn pause_and_resume_from_either_side_restore_every_stream_scenario() {
                 old[index]
             );
         }
-        wait_for("wallpaper re-sent on resume", 10.0, || {
-            wallpaper_seen(&b.node, &a.node).as_ref() == Some(&current)
-        })
-        .await;
         cross(&a, &b, 1.0).await;
         type_and_check(&a, &b, 20, "after resume").await;
         for _ in 0..400 {
@@ -1214,9 +920,6 @@ async fn pause_and_resume_from_either_side_restore_every_stream_scenario() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(local_pointer_ready(&a), "pointer came back to A in native Local mode");
-        pause::clipboard_restored(&a, &b, round).await;
-        clipboard_reaches(&a, &b, &format!("a to b after resume {round}")).await;
-        clipboard_reaches(&b, &a, &format!("b to a after resume {round}")).await;
     }
     shutdown(vec![a, b]).await;
 }
@@ -1317,7 +1020,6 @@ async fn relay_to_direct_switch_during_typing_loses_nothing_scenario() {
         a.input.mode(),
         dump(&[&a, &b])
     );
-    clipboard_reaches(&a, &b, "after the switch").await;
     shutdown(vec![a, b, r]).await;
 }
 
@@ -1341,7 +1043,7 @@ async fn restarted_backend_rejoins_and_every_module_works_scenario() {
     row(&[&a, &b]).await;
     let original = group_anchor(&a).await;
     let mut b = b;
-    for round in 0..2 {
+    for _ in 0..2 {
         cross(&a, &b, 1.0).await;
         key(&a.input, 0x52, true);
         wait_for("held key on B", 5.0, || keys(&b.input).last() == Some(&(0x52, true))).await;
@@ -1349,11 +1051,6 @@ async fn restarted_backend_rejoins_and_every_module_works_scenario() {
         b.node.shutdown().await;
         wait_for("A takes focus and native pointer back", 8.0, || local_pointer_ready(&a)).await;
         key(&a.input, 0x52, false);
-        // A changes clipboard state while B is away.
-        a.clip.copy(
-            vec![ClipData::Text(format!("copied while away {round}"))],
-            Sensitivity::Normal,
-        );
         b = restart(root.path(), &b).await;
         common::active(&[&a.node, &b.node]).await;
         assert!(
@@ -1390,12 +1087,6 @@ async fn restarted_backend_rejoins_and_every_module_works_scenario() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(local_pointer_ready(&b), "pointer came back to B in native Local mode");
-        clipboard_reaches(&a, &b, &format!("a to b after restart {round}")).await;
-        clipboard_reaches(&b, &a, &format!("b to a after restart {round}")).await;
-        wait_for("wallpapers after restart", 10.0, || {
-            wallpaper_seen(&b.node, &a.node).is_some() && wallpaper_seen(&a.node, &b.node).is_some()
-        })
-        .await;
         wait_for("audio devices after restart", 10.0, || {
             a.node
                 .audio_status()
@@ -1719,17 +1410,6 @@ async fn screens_of_a_removed_or_departed_member_leave_the_shared_layout_scenari
     })
     .await;
     let after_remove = (shown(&a, c_id), shown(&b, c_id));
-    let screen = AgentApi::layout(&b.node)
-        .unwrap()
-        .geometry
-        .screens
-        .into_iter()
-        .find(|screen| screen.key.device.0 == b_id)
-        .unwrap()
-        .key;
-    api(&b.node, move |node| node.set_screen_gain(screen, 1.75))
-        .await
-        .unwrap();
     let mut own_screens = b
         .node
         .layout()
@@ -1768,89 +1448,6 @@ async fn screens_of_a_removed_or_departed_member_leave_the_shared_layout_scenari
         ((0, 0), (0, 0)),
         "screens still shown in the layout: of removed C on (A, B) = {after_remove:?}; later on A of (departed B, removed C) = {after_leave:?}; A's member count is {members}"
     );
-}
-
-/// The diagnostics bundle does not contain the group state file, and the
-/// excerpt in it does not contain the identity seed.
-#[test]
-fn diagnostics_bundle_excludes_authority_files_and_raw_identities() {
-    common::watchdog::run(
-        module_path!(),
-        "diagnostics_bundle_excludes_authority_files_and_raw_identities",
-        Some(4),
-        diagnostics_bundle_excludes_authority_files_and_raw_identities_scenario(),
-    );
-}
-
-async fn diagnostics_bundle_excludes_authority_files_and_raw_identities_scenario() {
-    use std::io::Read;
-    let root = tempfile::tempdir().unwrap();
-    let a = start(root.path(), "alpha").await;
-    let b = start(root.path(), "beta").await;
-    wait_for("diagnostic recovery", 20.0, || {
-        [&a, &b]
-            .iter()
-            .all(|d| !d.node.diagnostics_status().unwrap().recovering)
-    })
-    .await;
-    common::pair(&a.node, &b.node).await;
-    let key = std::fs::read(a.dir.join("device.key")).unwrap();
-    assert_eq!(key.len(), 32);
-    let bundle = api(&a.node, |n| n.export_diagnostics()).await.unwrap();
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(&bundle.path).unwrap()).unwrap();
-    let mut names = Vec::new();
-    let mut all = Vec::new();
-    for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).unwrap();
-        names.push(entry.name().unwrap().to_string());
-        entry.read_to_end(&mut all).unwrap();
-        all.push(b'\n');
-    }
-    assert!(
-        !names.iter().any(|n| ["group-state", "settings", "device.key", "owner"]
-            .iter()
-            .any(|part| n.contains(part))),
-        "group state file in the bundle: {names:?}"
-    );
-    let text = String::from_utf8_lossy(&all).replace([' ', '\n', '\r', '\t'], "");
-    let decimal = key.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
-    let hex = key.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let base64 = {
-        use base64::Engine;
-        [
-            base64::engine::general_purpose::STANDARD.encode(&key),
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&key),
-        ]
-    };
-    assert!(
-        text.contains("group_state") || text.contains("members"),
-        "the excerpt is in the bundle"
-    );
-    assert!(!text.contains(&decimal), "identity seed bytes in the bundle");
-    assert!(!text.to_lowercase().contains(&hex), "identity seed (hex) in the bundle");
-    assert!(
-        !base64.iter().any(|k| text.contains(k.trim_end_matches('='))),
-        "identity seed (base64) in the bundle"
-    );
-    assert!(
-        !all.windows(32).any(|w| w == key.as_slice()),
-        "raw identity seed in the bundle"
-    );
-    for device in [&a, &b] {
-        assert!(
-            !text.contains(&device.node.id().to_hex()),
-            "public identity is not an alias"
-        );
-        assert!(
-            !all.windows(32).any(|w| w == device.node.id().0),
-            "raw public identity leaked"
-        );
-        assert!(
-            !text.contains(device.dir.to_str().unwrap()),
-            "private state path leaked"
-        );
-    }
-    shutdown(vec![a, b]).await;
 }
 
 // ───────────── bugs found by the scenarios above, reduced ─────────────
@@ -2121,10 +1718,7 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
     let root = tempfile::tempdir().unwrap();
     let a = start(root.path(), "display-owner").await;
     let b = start(root.path(), "display-peer").await;
-    let target_default =
-        oink_agent::layout_profiles::model::default_id(oink_agent::api::GroupKey(b.node.group_id().unwrap()));
     common::pair(&a.node, &b.node).await;
-    common::profile_handoff(&[&a.node, &b.node], &target_default).await;
     row(&[&a, &b]).await;
     let id = ScreenId::new(a.node.id(), &a.name);
     let b_id = ScreenId::new(b.node.id(), &b.name);
@@ -2200,21 +1794,18 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
         vec![primary.clone()]
     );
 
-    // Exercise the product resize path, including its manual operation boundary.
-    let current_size = a.node.layout().0.screen(&id).unwrap().rect;
-    let size_key = ScreenKey::from(&id);
+    // Save the existing geometry as a manual placement, preserving its scale.
+    let device = a.node.id();
+    let (origin, scale) = a.node.layout().0.device_transform(device).unwrap();
     api(&a.node, move |node| {
-        node.set_screen_size(size_key, Size::new(current_size.w, current_size.h))
+        node.save_layout(vec![Placement {
+            device: device.into(),
+            origin,
+            scale,
+        }])
     })
     .await
     .unwrap();
-    let gain_key = ScreenKey {
-        device: a.node.id().into(),
-        display: id.display.clone(),
-    };
-    api(&a.node, move |node| node.set_screen_gain(gain_key, 1.7))
-        .await
-        .unwrap();
     wait_all(&[&a, &b], "manual size source synchronized", 10., || {
         a.node.layout().0 == b.node.layout().0
     })
@@ -2247,10 +1838,6 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
         assert_eq!(changed.rect.y, placement.rect.y);
         assert!((changed.rect.w / changed.local.w - placement.rect.w / placement.local.w).abs() < 1e-12);
         assert_eq!(changed.size_source, SizeSource::Manual);
-        assert_eq!(
-            dev.node.link_config().unwrap().router_layout().load().owners[&a.node.id()].screens[&id.display].gain,
-            1.7
-        );
     }
     assert_peer(&fixed_peer);
     // Mac peer's reported sequence: a scaled mode and its revert. Keep both
@@ -2278,13 +1865,6 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
         assert_peer(&fixed_peer);
         assert_eq!(a.node.links().unwrap().links().by_peer(b.node.id()).unwrap().link, link);
     }
-    let gain_key = ScreenKey {
-        device: a.node.id().into(),
-        display: id.display.clone(),
-    };
-    api(&a.node, move |node| node.set_screen_gain(gain_key, 1.))
-        .await
-        .unwrap();
     let placements = vec![
         Placement {
             device: a.node.id().into(),
@@ -2300,20 +1880,6 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
     api(&a.node, move |node| node.save_layout(placements)).await.unwrap();
     wait_all(&[&a, &b], "gap layout compiled on peer", 10., || {
         check(&[primary.clone()]) && b.node.layout().0 == a.node.layout().0
-    })
-    .await;
-    let group = oink_agent::api::GroupKey(a.node.link_config().unwrap().applied().group);
-    let saved_layout = oink_agent::layout_profiles::store::load(&a.dir, group)
-        .unwrap()
-        .unwrap();
-    wait_all(&[&a, &b], "gap layout saved on peer", 10., || {
-        oink_agent::layout_profiles::store::load(&b.dir, group)
-            .unwrap()
-            .is_some_and(|catalog| {
-                catalog.active().content_revision == saved_layout.active().content_revision
-                    && catalog.active().content == saved_layout.active().content
-                    && catalog.active().saved_topology == saved_layout.active().saved_topology
-            })
     })
     .await;
     a.input.feed(&CapturedEvent {
@@ -2418,23 +1984,6 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
         })
     })
     .await;
-    // The edit originates on B; use B's completed autosave as the profile
-    // stream's expected value, then wait for A to receive it.
-    let hidden_profile = oink_agent::layout_profiles::store::load(&b.dir, group)
-        .unwrap()
-        .unwrap();
-    // Wait for the profile stream as well as C0 so the two deliberate edits
-    // are causally ordered.
-    wait_all(&[&a, &b], "hidden screen saved on owner", 10.0, || {
-        oink_agent::layout_profiles::store::load(&a.dir, group)
-            .unwrap()
-            .is_some_and(|catalog| {
-                catalog.active().content_revision == hidden_profile.active().content_revision
-                    && catalog.active().content == hidden_profile.active().content
-                    && catalog.active().saved_topology == hidden_profile.active().saved_topology
-            })
-    })
-    .await;
     let device = a.node.id();
     api(&b.node, move |node| {
         node.save_layout(vec![Placement {
@@ -2445,23 +1994,8 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
     })
     .await
     .unwrap();
-    let resized = oink_agent::layout_profiles::store::load(&b.dir, group)
-        .unwrap()
-        .unwrap();
     wait_all(&[&a, &b], "group scale includes hidden member", 10.0, || {
         a.node.layout().0 == b.node.layout().0
-    })
-    .await;
-    // C0 layout and profile catalog use separate streams. Finish the peer's
-    // saved edit before making the next manual edit on the owner.
-    wait_all(&[&a, &b], "peer scale edit saved on owner", 10.0, || {
-        oink_agent::layout_profiles::store::load(&a.dir, group)
-            .unwrap()
-            .is_some_and(|catalog| {
-                catalog.active().content_revision == resized.active().content_revision
-                    && catalog.active().content == resized.active().content
-                    && catalog.active().saved_topology == resized.active().saved_topology
-            })
     })
     .await;
     for screen in a.node.layout().0.screens.iter().filter(|s| s.id.device == device) {
@@ -2472,68 +2006,23 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
         .await
         .unwrap();
     wait_all(&[&a, &b], "revealed native group", 10.0, || check(&two)).await;
-    let revealed_profile = oink_agent::layout_profiles::store::load(&b.dir, group)
-        .unwrap()
-        .unwrap();
-    wait_all(&[&a, &b], "revealed screen saved on owner", 10.0, || {
-        oink_agent::layout_profiles::store::load(&a.dir, group)
-            .unwrap()
-            .is_some_and(|catalog| {
-                catalog.active().content_revision == revealed_profile.active().content_revision
-                    && catalog.active().content == revealed_profile.active().content
-                    && catalog.active().saved_topology == revealed_profile.active().saved_topology
-            })
-    })
-    .await;
-
-    let saved_before = oink_agent::layout_profiles::store::load(&a.dir, group)
-        .unwrap()
-        .unwrap();
-    let moved_screen = ScreenKey::from(&second_id);
+    let layout = a.node.layout().0;
+    let (_, scale) = layout.device_transform(device).unwrap();
+    let local = layout.screen(&second_id).unwrap().local;
+    let origin = Point::new(900.0 / 686.0 - local.x * scale, -300.0 / 686.0 - local.y * scale);
     api(&a.node, move |node| {
-        node.move_screen(moved_screen, Point::new(900.0 / 686.0, -300.0 / 686.0))
+        node.save_layout(vec![Placement {
+            device: device.into(),
+            origin,
+            scale,
+        }])
     })
     .await
     .unwrap();
-    let saved = oink_agent::layout_profiles::store::load(&a.dir, group)
-        .unwrap()
-        .unwrap();
-    assert_ne!(saved.active().content_revision, saved_before.active().content_revision);
-    let (origin, scale) = a.node.layout().0.device_transform(a.node.id()).unwrap();
-    let saved_placement = saved
-        .active()
-        .content
-        .placements
-        .iter()
-        .find(|p| p.device.0 == a.node.id())
-        .unwrap();
-    assert_eq!((saved_placement.origin, saved_placement.scale), (origin, scale));
-    assert!(saved.active().saved_topology.is_some());
-    assert_eq!(
-        saved.active().saved_topology,
-        oink_agent::layout_profiles::topology::from_facts(&a.node.link_config().unwrap().members())
-    );
-    wait_all(&[&a, &b], "manual profile revision saved on both replicas", 10., || {
-        oink_agent::layout_profiles::store::load(&b.dir, group)
-            .unwrap()
-            .is_some_and(|catalog| {
-                catalog.active().content_revision == saved.active().content_revision
-                    && catalog.active().content == saved.active().content
-                    && catalog.active().saved_topology == saved.active().saved_topology
-            })
-    })
-    .await;
     wait_all(&[&a, &b], "saved added display placement", 10., || {
         b.node.layout().0.screen(&second_id) == a.node.layout().0.screen(&second_id)
     })
     .await;
-    let gain_key = ScreenKey {
-        device: a.node.id().into(),
-        display: second_id.display.clone(),
-    };
-    api(&a.node, move |node| node.set_screen_gain(gain_key, 1.9))
-        .await
-        .unwrap();
     let remembered = a.node.layout().0.screen(&second_id).unwrap().clone();
     let remembered_wire = oink_agent::config_module::layout_wire::to_wire(
         &a.node.layout().0,
@@ -2573,23 +2062,11 @@ async fn display_notifications_refresh_layout_topology_api_and_restore_detached_
     a.displays.set_displays(two.clone());
     wait_all(&[&a, &b], "detached display restored", 10., || {
         check(&two)
-            && [&a, &b].iter().all(|dev| {
-                dev.node.layout().0.screen(&second_id) == Some(&remembered)
-                    && dev.node.link_config().unwrap().router_layout().load().owners[&a.node.id()].screens
-                        [&second_id.display]
-                        .gain
-                        == 1.9
-            })
+            && [&a, &b]
+                .iter()
+                .all(|dev| dev.node.layout().0.screen(&second_id) == Some(&remembered))
     })
     .await;
-    for dev in [&a, &b] {
-        let after = oink_agent::layout_profiles::store::load(&dev.dir, group)
-            .unwrap()
-            .unwrap();
-        assert_eq!(after.active().content_revision, saved.active().content_revision);
-        assert_eq!(after.active().content, saved.active().content);
-        assert_eq!(after.active().saved_topology, saved.active().saved_topology);
-    }
     shutdown(vec![a, b]).await;
 }
 
@@ -2630,6 +2107,3 @@ async fn api_link_address_is_the_selected_connection_not_an_advertised_endpoint_
     );
     shutdown(vec![a, b]).await;
 }
-
-#[path = "link_scenarios/dnd.rs"]
-mod dnd;

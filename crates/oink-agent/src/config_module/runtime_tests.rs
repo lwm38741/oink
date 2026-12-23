@@ -104,49 +104,6 @@ async fn stale_automatic_restore_preserves_a_newer_manual_layout_and_source() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_observation_is_visible_before_an_unrelated_publication() {
-    let nodes = start(fresh(1)).await;
-    // One actor turn forces the previously flaky ordering: native observation,
-    // profile Query's member read, then an unrelated startup publication. No
-    // timer or competing command can accidentally repair the member snapshot.
-    let (local, queried, later, sequence, repeated) = nodes[0]
-        .group
-        .call(|owner| {
-            let sequence = owner.publish_native_arrangement("observed-native".into())?;
-            let local = owner.shared.local_facts.load().native_arrangement_token().unwrap();
-            let queried = owner.shared.members.load().members[0]
-                .facts
-                .as_ref()
-                .unwrap()
-                .native_arrangement_token()
-                .unwrap();
-            owner.publish()?;
-            let later = owner.shared.members.load().members[0]
-                .facts
-                .as_ref()
-                .unwrap()
-                .native_arrangement_token()
-                .unwrap();
-            let repeated = owner.publish_native_arrangement("observed-native".into())?;
-            Ok((local, queried, later, sequence, repeated))
-        })
-        .unwrap();
-    stop(&nodes).await;
-    assert_eq!(local.as_ref().map(|t| t.0.as_str()), Some("observed-native"));
-    assert_eq!(
-        queried, later,
-        "an unrelated publication must not change the native token read by Query/Create"
-    );
-    assert_eq!(
-        queried, local,
-        "completed observations must be visible to profile queries"
-    );
-    assert_eq!(
-        sequence, repeated,
-        "unchanged native observations must remain idempotent"
-    );
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_recovery_schedule_still_expires_proof_lookups() {
     let nodes = start(fresh(1)).await;
     nodes[0]
@@ -201,7 +158,7 @@ pub(crate) async fn start(states: Vec<group_store::StoredGroupState>) -> Vec<Run
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn production_profile_negotiates_mac_file_tree_metadata() {
+async fn production_profile_omits_drag_and_file_transfer_capabilities() {
     // Use application_profile through the actual C0/LinkLayer handshake. Codec
     // registry-only fixtures previously hid missing production advertisements.
     let nodes = start(same_group(2)).await;
@@ -209,19 +166,10 @@ async fn production_profile_negotiates_mac_file_tree_metadata() {
     for (source, target) in [(&nodes[0], &nodes[1]), (&nodes[1], &nodes[0])] {
         let peer = target.identity.id();
         let link = source.links.links().by_peer(peer).unwrap().clone();
-        let files = crate::streams::clipboard::files::FileLinks::new(
-            source.links.clone(),
-            oink_protocol::frame::StreamKind::Dnd,
-        );
-        files.set_log_config(source.group.clone());
-        // Link admission precedes live Facts; the synthetic roster's OS is
-        // "test" until the normal Facts publication arrives.
-        assert!(until(|| files.peer_os(peer).as_deref() == Some(std::env::consts::OS)).await);
-        for cap in ["oink.files.safe-symlinks/1", "oink.files.exec-bits/1"] {
-            assert_eq!(link.agreement.contains(cap), cfg!(target_os = "macos"), "{cap}");
+        assert!(link.agreement.contains("oink.clipboard/1"), "required v1 baseline");
+        for cap in ["oink.drag/1", "oink.files.safe-symlinks/1", "oink.files.exec-bits/1"] {
+            assert!(!link.agreement.contains(cap), "{cap}");
         }
-        assert_eq!(files.peer_safe_symlinks(peer, link.link), cfg!(target_os = "macos"));
-        assert_eq!(files.peer_exec_bits(peer, link.link), cfg!(target_os = "macos"));
     }
     stop(&nodes).await;
 }
@@ -379,20 +327,7 @@ pub(crate) fn ready(nodes: &[Running]) -> bool {
         })
     })
 }
-pub(crate) fn observed_display_layout_before_fact_publication(
-    group: &ConfigModule,
-    displays: Vec<DisplayInfo>,
-) -> crate::diagnostics::layout::CompleteLayout {
-    let read = group.clone();
-    group
-        .call(move |owner| {
-            owner.displays_changed(displays)?;
-            Ok(read
-                .diagnostic_layout(&crate::diagnostics::Anonymizer::new(read.applied().group))
-                .unwrap())
-        })
-        .unwrap()
-}
+
 static OPS: AtomicU64 = AtomicU64::new(1);
 fn operation() -> (String, u64) {
     let n = OPS.fetch_add(1, Ordering::Relaxed);
@@ -2556,20 +2491,6 @@ async fn telemetry_facts_refresh_observations_without_rebuilding_configuration()
                     .members
                     .iter()
                     .find(|m| m.device == peer)
-                    .unwrap()
-                    .facts
-                    .as_deref(),
-                Some(&facts)
-            );
-            let diagnostic = owner.shared.diagnostic_layout.load();
-            assert_eq!(
-                diagnostic
-                    .as_ref()
-                    .as_ref()
-                    .unwrap()
-                    .devices
-                    .iter()
-                    .find(|d| d.device == peer)
                     .unwrap()
                     .facts
                     .as_deref(),

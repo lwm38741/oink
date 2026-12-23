@@ -26,9 +26,9 @@ pub struct StoragePaths {
 impl StoragePaths {
     pub fn macos(home: &Path) -> Self {
         Self {
-            data: home.join("Library/Application Support/Oink"),
-            cache: home.join("Library/Caches/com.hachiwii.oink"),
-            logs: home.join("Library/Logs/Oink"),
+            data: home.join("Library/Application Support/KVM Lite"),
+            cache: home.join("Library/Caches/io.github.lwm38741.kvmlite"),
+            logs: home.join("Library/Logs/KVM Lite"),
         }
     }
 
@@ -124,9 +124,9 @@ mod tests {
     fn platform_roots_are_separate() {
         let home = Path::new("user");
         let mac = StoragePaths::macos(home);
-        assert_eq!(mac.data, home.join("Library/Application Support/Oink"));
-        assert_eq!(mac.cache, home.join("Library/Caches/com.hachiwii.oink"));
-        assert_eq!(mac.logs, home.join("Library/Logs/Oink"));
+        assert_eq!(mac.data, home.join("Library/Application Support/KVM Lite"));
+        assert_eq!(mac.cache, home.join("Library/Caches/io.github.lwm38741.kvmlite"));
+        assert_eq!(mac.logs, home.join("Library/Logs/KVM Lite"));
         let win = StoragePaths::windows(Path::new("local"));
         assert_eq!(win.data, Path::new("local/Oink"));
         assert_eq!(win.cache, win.data.join("Cache"));

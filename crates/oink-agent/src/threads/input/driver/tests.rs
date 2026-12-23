@@ -28,13 +28,9 @@ fn fixture_admission(peer: DeviceId, link: LinkId) -> wire::PeerAdmission {
                     "oink.pointer.move/1",
                     "oink.pointer.move-hidden/1",
                     "oink.focus.local-click/1",
-                    "oink.auto-unlock/1",
-                    "oink.auto-unlock.sync/1",
                     "oink.input.relative/1",
                     "oink.input.gestures/1",
                     "oink.input.contacts/1",
-                    "oink.input.trail/1",
-                    "oink.drag/1",
                     "oink.audio.exit-volume/1",
                 ]
                 .into_iter()
@@ -56,7 +52,6 @@ fn decode(bytes: &[u8]) -> oink_protocol::v1::Result<Message> {
     match wire::decode(bytes, &admission, frame.header.type_id == 0x0209)? {
         wire::Decoded::Packet(packet) => Ok(packet),
         wire::Decoded::Retired => Err(oink_protocol::v1::ErrorCode::UnsupportedValue.into()),
-        wire::Decoded::Deferred(message) => crate::dnd::wire::decode(message).map(Message::Dnd),
     }
 }
 struct Harness {
@@ -348,14 +343,11 @@ fn coalesced_motion_keeps_latest_source_time_and_button_barrier_order() {
     drain(&mut read);
     h.driver.budget.consume(h.driver.now);
     h.driver.budget.consume(h.driver.now);
-    let marked = crate::usage_days::captured(|| {
-        for (seq, time) in [(1, 100), (2, 200)] {
-            h.driver.input_time = Some(CaptureTime(time));
-            h.driver
-                .send(peer(), Message::Input(InputMsg::Motion { seq, dx: 1., dy: 2. }));
-        }
-    });
-    assert_eq!(marked, [crate::usage_days::Feature::KeyboardMouse]);
+    for (seq, time) in [(1, 100), (2, 200)] {
+        h.driver.input_time = Some(CaptureTime(time));
+        h.driver
+            .send(peer(), Message::Input(InputMsg::Motion { seq, dx: 1., dy: 2. }));
+    }
     assert!(drain(&mut read).is_empty());
     h.driver.input_time = Some(CaptureTime(300));
     h.driver.send(
@@ -433,19 +425,13 @@ fn input_timestamps_never_cross_the_outgoing_origins_clock_domain() {
     // A received event can trigger a local modifier snapshot or release. Its
     // timestamp belongs to the remote source, not to this outgoing plain input.
     h.driver.input_time = Some(CaptureTime(1_200_000_000));
-    let marked = crate::usage_days::captured(|| {
-        h.driver
-            .send_from(peer(), Message::Input(local_input.clone()), Some(peer()));
-        // Conversely, a local capture can release another origin's forwarded key.
-        h.driver.send_from(peer(), Message::Input(forwarded.clone()), None);
-        // A genuine relay must preserve the matching remote source timestamp.
-        h.driver
-            .send_from(peer(), Message::Input(forwarded.clone()), Some(peer()));
-    });
-    assert!(
-        marked.is_empty(),
-        "relays and foreign-origin releases are not this device's use"
-    );
+    h.driver
+        .send_from(peer(), Message::Input(local_input.clone()), Some(peer()));
+    // Conversely, a local capture can release another origin's forwarded key.
+    h.driver.send_from(peer(), Message::Input(forwarded.clone()), None);
+    // A genuine relay must preserve the matching remote source timestamp.
+    h.driver
+        .send_from(peer(), Message::Input(forwarded.clone()), Some(peer()));
     assert_eq!(
         drain(&mut read),
         vec![
@@ -560,25 +546,25 @@ fn a_relay_preserves_capture_time_and_uses_each_origins_clock_baseline() {
 }
 
 #[test]
-fn pair_requires_both_directions_and_all_five_opening_records() {
+fn pair_requires_both_directions_and_all_four_opening_records() {
     let mut h = Harness::new();
     let (write, _motion) = h.inbound(1);
     let state = remote();
-    for message in state.opening_state(true).into_iter().take(4) {
+    for message in state.opening_state(true).into_iter().take(3) {
         write.post(encode(&message).unwrap()).unwrap();
     }
     h.poll();
     let (mut read, _datagrams) = h.outbound(1);
     assert!(!h.driver.adapter.attached(peer()));
     let initial = drain(&mut read);
-    assert_eq!(initial.len(), 5);
+    assert_eq!(initial.len(), 4);
     assert!(
         initial
             .iter()
             .enumerate()
             .all(|(index, message)| opening_at(index, message))
     );
-    write.post(encode(&state.opening_state(true)[4]).unwrap()).unwrap();
+    write.post(encode(&state.opening_state(true)[3]).unwrap()).unwrap();
     h.attach();
     assert!(h.driver.shared.status.load().peers[0].online);
 }
@@ -646,7 +632,6 @@ fn inbound_replacement_does_not_replace_outbound_and_late_close_is_ignored() {
         sent.iter()
             .any(|m| matches!(m, Message::Control(ControlMsg::Feel { .. })))
     );
-    assert!(sent.iter().any(|m| matches!(m, Message::Dnd(DndMsg::Caps { .. }))));
 }
 
 #[test]
@@ -662,11 +647,7 @@ fn pause_discards_both_streams_and_resume_requires_fresh_openings() {
     assert_ne!(instance, h.driver.adapter.routing_session());
     assert!(h.driver.pairs[&peer()].inbound.is_none());
     assert!(h.driver.pairs[&peer()].outbound.is_none());
-    assert!(
-        write
-            .post(encode(&Message::Dnd(DndMsg::Caps { enabled: false })).unwrap())
-            .is_err()
-    );
+    assert!(write.post(encode(&remote().opening_state(true)[1]).unwrap()).is_err());
     h.driver.command(InputCommand::Paused(false));
     h.poll();
     let (_new_read, _new_datagrams) = h.outbound(2);
@@ -681,9 +662,7 @@ fn invalid_opening_fault_identifies_only_the_exact_inbound_stream() {
     let mut h = Harness::new();
     let (_read, _datagrams) = h.outbound(1);
     let (write, _motion) = h.inbound(7);
-    write
-        .post(encode(&Message::Dnd(DndMsg::Caps { enabled: true })).unwrap())
-        .unwrap();
+    write.post(encode(&remote().opening_state(true)[1]).unwrap()).unwrap();
     h.poll();
     assert!(h.driver.pairs[&peer()].inbound.is_none());
     assert_eq!(h.driver.pairs[&peer()].outbound.as_ref().unwrap().0.id().tag.ordinal, 1);
@@ -908,58 +887,6 @@ fn datagram_on_reliable_input_faults_its_exact_stream() {
         invalid |= matches!(notice, InputNotice::Fault { which: Which::Inbound, code: StreamCode::InvalidChannel, stream, .. } if stream.tag.ordinal == 8);
     }
     assert!(invalid);
-}
-
-#[test]
-fn stalled_main_cancellation_must_precede_native_left_up() {
-    use oink_foundation::input::MouseButton;
-    let backend = Arc::new(oink_test_support::input::FakeInput::new());
-    let (completed, completion) = mpsc::channel();
-    let inject = super::super::super::inject::start_with_backend(
-        backend.clone(),
-        Box::new(move |_| {
-            completed.send(()).unwrap();
-        }),
-    )
-    .unwrap();
-    let (main, stalled_main) = crate::threads::main_channel();
-    // These are the actual queue items emitted by Driver::outputs.
-    inject.push(InjectItem::Dnd {
-        command: oink_routing::DndCmd::Cancel {
-            id: oink_foundation::content::ClipId { origin: peer(), seq: 1 },
-            epoch: 1,
-            physical: false,
-        },
-        main,
-    });
-    inject.push(InjectItem::Inject {
-        event: InjectEvent::Button {
-            button: MouseButton::Left,
-            pressed: false,
-        },
-        from: Some(peer()),
-    });
-    inject.push(InjectItem::ReleaseAll { peer: peer() });
-    let command = stalled_main.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(matches!(
-        command,
-        MainCommand::Dnd {
-            command: oink_routing::DndCmd::Cancel { .. },
-            ..
-        }
-    ));
-    assert!(completion.recv_timeout(Duration::from_millis(50)).is_err());
-    assert!(backend.take_injected().is_empty(), "Up overtook native cancellation");
-    // The worker finishing (or rejecting) the native command releases the fence.
-    drop(command);
-    completion.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(
-        backend.take_injected(),
-        vec![InjectEvent::Button {
-            button: MouseButton::Left,
-            pressed: false,
-        }]
-    );
 }
 
 #[test]
@@ -1198,7 +1125,6 @@ fn paused_inbound_actions_cannot_reuse_previous_session() {
             code: KeyCode::keyboard(4),
             pressed: false,
         }),
-        Message::Dnd(DndMsg::Caps { enabled: false }),
     ];
     for message in input {
         assert!(writer.post(encode(&message).unwrap()).is_err());
@@ -1211,116 +1137,8 @@ fn paused_inbound_actions_cannot_reuse_previous_session() {
     assert!(h.driver.pairs[&peer()].outbound.is_none());
 }
 
-#[test]
-fn delayed_ordinary_drag_work_cannot_cross_an_input_stream_replacement() {
-    let mut h = Harness::new();
-    let (mut old_reader, _old_motion) = h.outbound(1);
-    let (old_writer, _old_datagrams) = h.inbound(1);
-    opening(&old_writer, &remote(), true);
-    h.attach();
-    drain(&mut old_reader);
-    let status = h.driver.shared.status.load();
-    let old_inbound = status.peers[0].inbound.unwrap();
-    let old_outbound = status.peers[0].outbound.unwrap();
-    let (mut new_reader, _new_motion) = h.outbound(2);
-    let (new_writer, _new_datagrams) = h.inbound(2);
-    opening(&new_writer, &remote(), true);
-    h.attach();
-    drain(&mut new_reader);
-    let original = h.driver.adapter.receive_state(peer()).unwrap().feel.clone().unwrap();
-    let mut changed = original.clone();
-    changed.key_repeat_delay_ms += 42;
-    let message = Message::Control(ControlMsg::Feel {
-        profile: changed.clone(),
-    });
-    h.driver.command(InputCommand::PeerMessage {
-        peer: peer(),
-        stream: old_inbound,
-        message: message.clone(),
-    });
-    h.driver.command(InputCommand::SendMessage {
-        peer: peer(),
-        stream: old_outbound,
-        message: oink_protocol::v1::frame::OpaqueFrame::parse_exact(
-            &encode(&message).unwrap(),
-            oink_protocol::v1::limits::RELIABLE_FRAME,
-        )
-        .unwrap()
-        .decode()
-        .unwrap(),
-    });
-    assert_eq!(h.driver.adapter.receive_state(peer()).unwrap().feel, Some(original));
-    assert!(drain(&mut new_reader).is_empty());
-    let status = h.driver.shared.status.load();
-    h.driver.command(InputCommand::PeerMessage {
-        peer: peer(),
-        stream: status.peers[0].inbound.unwrap(),
-        message: message.clone(),
-    });
-    h.driver.command(InputCommand::SendMessage {
-        peer: peer(),
-        stream: status.peers[0].outbound.unwrap(),
-        message: oink_protocol::v1::frame::OpaqueFrame::parse_exact(
-            &encode(&message).unwrap(),
-            oink_protocol::v1::limits::RELIABLE_FRAME,
-        )
-        .unwrap()
-        .decode()
-        .unwrap(),
-    });
-    assert_eq!(h.driver.adapter.receive_state(peer()).unwrap().feel, Some(changed));
-    assert!(drain(&mut new_reader).contains(&message));
-}
-
 mod capture_modes;
 mod network;
-
-#[test]
-fn review_codex_r1_stalled_main_bounds_pointer_updates() {
-    use oink_foundation::{
-        Point, Rect,
-        display::DisplayInfo,
-        input::{InputEvent, SourceKind},
-    };
-    let mut h = Harness::new();
-    h.driver.command(InputCommand::LocalDisplays(vec![DisplayInfo {
-        key: "screen".into(),
-        name: "screen".into(),
-        bounds: Rect::new(0., 0., 1000., 1000.),
-        pixel_width: 1000,
-        pixel_height: 1000,
-        reference_extent: None,
-        rotation_deg: 0,
-        is_primary: true,
-        is_builtin: false,
-        is_virtual: false,
-    }]));
-    h.driver.adapter.router_mut().set_cursor(Point::new(500., 500.));
-    // Simulate a native callback while the ordinary command worker is stalled.
-    // The stream input queues stay empty: this is the reverse handoff from the
-    // realtime owner, distinct from the recorded ordinary-command overflow gap.
-    h._main.try_iter().for_each(drop);
-    for _ in 0..32_768 {
-        h.driver.event(&CapturedEvent {
-            physical: true,
-            event: InputEvent::PointerDelta { dx: 1., dy: 0. },
-            source: SourceKind::Mouse,
-            time_us: 0,
-            cursor: Some(Point::new(500., 500.)),
-        });
-    }
-    let pending = h
-        ._main
-        .try_iter()
-        .filter(|command| matches!(command, MainCommand::TrailPointer { .. }))
-        .count();
-    // Deliberately generous: even the native injection queue holds only 8192.
-    // Latest pointer state should have a fixed bound under consumer backpressure.
-    assert!(
-        pending <= 8192,
-        "stalled main accumulated {pending} pointer commands from 32768 callbacks"
-    );
-}
 
 #[test]
 fn config_geometry_and_input_pair_availability_commute() {
@@ -1433,8 +1251,6 @@ fn config_geometry_and_input_pair_availability_commute() {
     }
 }
 
-mod drag;
-
 mod lifecycle;
 
 mod config;
@@ -1444,28 +1260,6 @@ mod review;
 mod motion;
 
 mod capture;
-
-mod sync_unlock;
-
-#[test]
-fn trail_duration_snapshot_updates_capture_probe_and_native_renderer_command() {
-    let mut h = Harness::new();
-    assert!(
-        h._main
-            .try_iter()
-            .any(|cmd| matches!(cmd, MainCommand::TrailDuration(270)))
-    );
-    let mut value = (*h.driver.settings).clone();
-    value.cursor_trail = false;
-    value.cursor_trail_duration_ms = 10_000;
-    h.driver.snapshots.settings.publish(value);
-    h.driver.refresh();
-    assert!(
-        h._main
-            .try_iter()
-            .any(|cmd| matches!(cmd, MainCommand::TrailDuration(10_000)))
-    );
-}
 
 #[test]
 fn contacts_snapshot_disables_receiver_before_processing_more_input() {
@@ -1609,158 +1403,6 @@ fn local_modes_publish_immediately_with_secure_input_and_keep_native_routes_inde
     assert!(!h.driver.relative_capture);
     assert!(!h.driver.keyboard_remote);
     assert!(h.driver.environment.secure_input);
-}
-
-#[test]
-fn manual_update_interrupts_held_input_locked_and_secure_session() {
-    use oink_foundation::input::{InputEvent, KeyCode};
-    let mut h = Harness::new();
-    h.driver.command(InputCommand::Paused(false));
-    h.driver.event(&CapturedEvent {
-        event: InputEvent::Key {
-            code: KeyCode(4),
-            pressed: true,
-        },
-        physical: true,
-        source: oink_foundation::input::SourceKind::Keyboard,
-        time_us: 0,
-        cursor: None,
-    });
-    h.driver.command(InputCommand::SessionLocked(Some(true)));
-    h.driver.snapshots.environment.publish(Environment {
-        secure_input: true,
-        ..Default::default()
-    });
-    h.driver.refresh();
-    let (reply, wait) = mpsc::sync_channel(1);
-    h.driver.command(InputCommand::PrepareUpdate { generation: 1, reply });
-    let fence = wait.recv().unwrap().unwrap();
-    while fence.load(Ordering::Acquire) == 0 {
-        std::thread::yield_now();
-    }
-    assert_eq!(fence.load(Ordering::Acquire), 1);
-    assert!(h.driver.adapter.router().fully_paused());
-    assert!(!h.driver.adapter.router().update_input_held());
-    assert_eq!(h.driver.adapter.router().focus().holder, h.driver.local);
-    h.driver.command(InputCommand::AbortUpdate { generation: 1 });
-    assert!(h.driver.update_hold.is_none());
-}
-
-#[test]
-fn manual_update_interrupts_remote_control_and_fences_native_key_release() {
-    use oink_foundation::input::KeyCode;
-    let backend = Arc::new(oink_test_support::input::FakeInput::new());
-    let mut h = Harness::with_backend(backend.clone());
-    let (_reader, _datagrams) = h.outbound(1);
-    let (writer, _motion) = h.inbound(1);
-    opening(&writer, &remote(), true);
-    h.attach();
-    h.driver.message(
-        peer(),
-        Message::Control(ControlMsg::FocusEnter {
-            epoch: 2,
-            display: "screen".into(),
-            pos: oink_foundation::Point::new(5., 5.),
-            scope: Some(input_scope(&h.driver)),
-            pointer_source: Some(peer()),
-        }),
-    );
-    h.driver.message(
-        peer(),
-        Message::Input(InputMsg::Key {
-            code: KeyCode::keyboard(4),
-            pressed: true,
-        }),
-    );
-    let mut down = false;
-    while !down {
-        down = backend
-            .take_injected()
-            .iter()
-            .any(|event| matches!(event, InjectEvent::Key { pressed: true, .. }));
-        std::thread::yield_now();
-    }
-    assert!(down);
-    assert!(h.driver.adapter.router().update_remote_control(h.driver.micros()));
-    let (reply, wait) = mpsc::sync_channel(1);
-    h.driver.command(InputCommand::PrepareUpdate { generation: 19, reply });
-    let fence = wait.recv().unwrap().unwrap();
-    while fence.load(Ordering::Acquire) == 0 {
-        std::thread::yield_now();
-    }
-    assert_eq!(fence.load(Ordering::Acquire), 1);
-    assert!(
-        backend
-            .take_injected()
-            .iter()
-            .any(|event| matches!(event, InjectEvent::Key { pressed: false, .. }))
-    );
-    assert_eq!(h.driver.adapter.router().focus().holder, h.driver.local);
-    assert!(!h.driver.adapter.router().update_input_held());
-    h.driver.command(InputCommand::AbortUpdate { generation: 19 });
-}
-
-#[test]
-fn manual_update_interrupts_pending_native_drag_and_keeps_injection_dormant_until_abort() {
-    let backend = Arc::new(oink_test_support::input::FakeInput::new());
-    let mut h = Harness::with_backend(backend.clone());
-    h.driver.command(InputCommand::Paused(false));
-    h.driver.inject.push(InjectItem::Dnd {
-        command: oink_routing::DndCmd::Cancel {
-            id: oink_foundation::content::ClipId { origin: peer(), seq: 1 },
-            epoch: 1,
-            physical: false,
-        },
-        main: h.driver.main.clone(),
-    });
-    let pending = loop {
-        let command = h._main.recv().unwrap();
-        if matches!(command, MainCommand::Dnd { .. }) {
-            break command;
-        }
-    };
-    let (reply, wait) = mpsc::sync_channel(1);
-    h.driver.command(InputCommand::PrepareUpdate { generation: 23, reply });
-    let fence = wait.recv().unwrap().unwrap();
-    while fence.load(Ordering::Acquire) == 0 {
-        std::thread::yield_now();
-    }
-    assert_eq!(
-        fence.load(Ordering::Acquire),
-        1,
-        "an interrupted drag cannot hold the install fence"
-    );
-    h.poll();
-    assert!(h.driver.inject.suspended());
-    assert!(!backend.injection_active());
-    // Even completion of old ordinary work cannot restart the old session.
-    drop(pending);
-    h.driver.command(InputCommand::AbortUpdate { generation: 23 });
-    while h.driver.inject.suspended() {
-        h.poll();
-        std::thread::yield_now();
-    }
-    assert!(!h.driver.inject.suspended());
-}
-
-#[test]
-fn update_prepare_waits_for_injection_fence_and_abort_restores_admission() {
-    let mut h = Harness::new();
-    h.driver.command(InputCommand::SessionLocked(Some(false)));
-    h.driver.command(InputCommand::Paused(false));
-    let (reply, wait) = mpsc::sync_channel(1);
-    h.driver.command(InputCommand::PrepareUpdate { generation: 9, reply });
-    let fence = wait.recv().unwrap().unwrap();
-    while fence.load(Ordering::Acquire) == 0 {
-        std::thread::yield_now();
-    }
-    assert_eq!(fence.load(Ordering::Acquire), 1);
-    assert!(h.driver.adapter.router().fully_paused());
-    h.driver.command(InputCommand::AbortUpdate { generation: 8 });
-    assert!(h.driver.update_hold.is_some());
-    h.driver.command(InputCommand::AbortUpdate { generation: 9 });
-    assert!(h.driver.update_hold.is_none());
-    assert!(!h.driver.adapter.router().fully_paused());
 }
 
 #[test]
@@ -2219,7 +1861,6 @@ fn queued_capture_sample_cannot_borrow_the_new_focus_epoch() {
         // Delivery is delayed until the router has returned focus here. Replaying
         // old evidence must never start the current holder's capture detector.
         h.driver.command(InputCommand::PointerSample {
-            application: None,
             scope: current,
             sample: Some(CaptureSample {
                 hidden: false,
@@ -2240,7 +1881,6 @@ fn queued_capture_sample_cannot_borrow_the_new_focus_epoch() {
         };
         for _ in 0..2 {
             h.driver.command(InputCommand::PointerSample {
-                application: None,
                 scope: observed_scope,
                 sample: Some(sample),
                 hidden: true,
@@ -2253,129 +1893,6 @@ fn queued_capture_sample_cannot_borrow_the_new_focus_epoch() {
         );
         assert_eq!(h.driver.adapter.router().game_mode().active, observed_scope == current);
     }
-}
-
-#[test]
-fn capture_transitions_reach_typed_recorder_with_native_tracing_disabled() {
-    use crate::diagnostics::{Reason, Recorder, capture::Application, input_trace::InputTrace};
-    use oink_input::pointer_capture::CaptureSample;
-    use std::io::Read;
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = Harness::new();
-    h.driver.command(InputCommand::LocalDisplays(vec![fixture_display()]));
-    let focus = h.driver.adapter.router().focus();
-    let recorder = Recorder::start(dir.path().into(), focus.holder, None, true).unwrap();
-    recorder.wait_recovery();
-    let trace = InputTrace::for_recorder(&recorder);
-    h.driver.inject.trace = Some(trace.clone());
-    let mut sample = CaptureSample {
-        windows: None,
-        hidden: false,
-        application_hidden: Some(false),
-        confined: false,
-        position: oink_foundation::Point::new(200., 400.),
-        motion_serial: 0,
-        motion_observable: true,
-        foreground: 42,
-    };
-    let application = Application::new(42, "org.example.Game");
-    // This is the native owner's production subscriber policy. The regression
-    // must exercise Driver -> typed queue -> recorder, with no tracing fallback.
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-        let observe = |h: &mut Harness, sample| {
-            h.driver.command(InputCommand::PointerSample {
-                scope: Some((focus.epoch, focus.holder)),
-                application,
-                sample: Some(sample),
-                hidden: sample.hidden,
-            });
-            h.driver.outputs(None);
-        };
-        observe(&mut h, sample);
-        sample.hidden = true;
-        sample.application_hidden = Some(true);
-        sample.position.x = 400.;
-        h.driver.now += Duration::from_millis(50);
-        observe(&mut h, sample);
-        h.driver.now += Duration::from_millis(300);
-        observe(&mut h, sample);
-        assert!(h.driver.adapter.router().game_mode().active);
-        // Unchanged evidence must not turn this into a per-sample trace.
-        for _ in 0..10 {
-            h.driver.now += Duration::from_millis(50);
-            observe(&mut h, sample);
-        }
-        sample.hidden = false;
-        sample.application_hidden = Some(false);
-        observe(&mut h, sample);
-        h.driver.now += Duration::from_millis(200);
-        observe(&mut h, sample);
-        assert!(!h.driver.adapter.router().game_mode().active);
-    });
-    trace.drain(&recorder);
-    let bundle = recorder.save(Reason::Manual).unwrap();
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(bundle.path).unwrap()).unwrap();
-    let mut text = String::new();
-    zip.by_name("merged.ndjson").unwrap().read_to_string(&mut text).unwrap();
-    let rows: Vec<serde_json::Value> = text
-        .lines()
-        .map(|r| serde_json::from_str::<serde_json::Value>(r).unwrap())
-        .filter_map(|r| r["event"].get("Log").cloned())
-        .filter(|r| r["module"] == "oink_pointer_capture")
-        .collect();
-    assert_eq!(
-        rows.len(),
-        5,
-        "only evidence/enter/exit transitions are recorded: {rows:?}"
-    );
-    let entered = rows
-        .iter()
-        .find(|r| {
-            r["fields"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|f| f[0] == "active" && f[1] == 1.0)
-        })
-        .unwrap();
-    for name in [
-        "epoch",
-        "sample_epoch",
-        "hidden",
-        "application_hidden",
-        "locked",
-        "foreground_pid",
-        "warp_lock",
-        "stationary_us",
-        "movement_samples",
-    ] {
-        assert!(
-            entered["fields"].as_array().unwrap().iter().any(|f| f[0] == name),
-            "missing {name}"
-        );
-    }
-    for name in ["reason", "holder", "sample_holder", "screen", "foreground_bundle_id"] {
-        assert!(
-            entered["labels"].as_array().unwrap().iter().any(|l| l[0] == name),
-            "missing {name}"
-        );
-    }
-    assert!(
-        entered["labels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l[0] == "foreground_bundle_id" && l[1] == "org.example.Game")
-    );
-    assert!(
-        rows.last().unwrap()["fields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f[0] == "active" && f[1] == 0.0)
-    );
-    assert!(Application::new(42, "/private/window title").is_none());
-    assert!(Application::new(42, &"x".repeat(257)).is_none());
 }
 
 #[test]
@@ -2410,7 +1927,6 @@ fn negative_display_entry_with_visible_blank_glyph_never_counts_as_capture() {
                 h.driver.now += Duration::from_millis(50);
                 h.driver.command(InputCommand::PointerSample {
                     scope: Some((focus.epoch, focus.holder)),
-                    application: None,
                     sample: Some(sample),
                     hidden: false,
                 });
@@ -2428,7 +1944,6 @@ fn negative_display_entry_with_visible_blank_glyph_never_counts_as_capture() {
         h.driver.now += Duration::from_millis(50);
         h.driver.command(InputCommand::PointerSample {
             scope: Some((focus.epoch, focus.holder)),
-            application: None,
             sample: Some(sample),
             hidden: true,
         });
@@ -2639,86 +2154,6 @@ fn target_cursor_sample(h: &Harness, x: f64) -> crate::threads::inject::cursor::
         },
         clip: Some(None),
         read_us: 1,
-    }
-}
-#[test]
-fn source_press_discard_cannot_advance_virtual_motion_even_if_readback_times_out() {
-    use oink_input::InputBackend;
-    // The real SourceStart gate blocks the fake native worker deterministically.
-    for carrier in 0..5 {
-        let pending_before_press = carrier == 0;
-        let (mut h, backend, _) = target_cursor_fixture();
-        let initial = h.driver.adapter.router().local_pointer().unwrap();
-        if pending_before_press {
-            target_cursor_move(&mut h, 1);
-        }
-        let start = h.driver.inject.source_start();
-        let (entered, active) = mpsc::channel();
-        let (release, held) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            start(&mut || {
-                entered.send(()).unwrap();
-                held.recv().unwrap();
-            })
-            .unwrap()
-        });
-        active.recv_timeout(Duration::from_secs(2)).unwrap();
-        if !pending_before_press {
-            let input = if carrier >= 3 {
-                InputMsg::RelativeMotion {
-                    epoch: 1,
-                    generation: 1,
-                    seq: 1,
-                    x: 2.,
-                    y: 0.,
-                }
-            } else {
-                InputMsg::Motion {
-                    seq: 1,
-                    dx: 0.001,
-                    dy: 0.,
-                }
-            };
-            let message = if carrier == 2 || carrier == 4 {
-                Message::TimedInput {
-                    time: CaptureTime(1),
-                    input: InputMsg::Forwarded {
-                        origin: fixture_boot(peer()),
-                        hops: 1,
-                        msg: Box::new(input),
-                    },
-                }
-            } else {
-                Message::Input(input)
-            };
-            h.driver.message(peer(), message);
-        }
-        if let Some(pending) = h.driver.cursor.pending.as_ref() {
-            h.driver.now = pending.at + cursor::MAX_WAIT;
-            h.driver.cursor_resume();
-        }
-        let virtual_during = h.driver.adapter.router().local_pointer();
-        let physical_during = backend.cursor_position().unwrap();
-        release.send(()).unwrap();
-        assert_eq!(worker.join().unwrap(), 1);
-        assert_eq!(physical_during, initial);
-        assert_eq!(
-            virtual_during,
-            Some(initial),
-            "discard before Router advances, not only before native injection"
-        );
-        h.driver
-            .inject
-            .read_cursor(0)
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-        // Lose the next readback: no discarded delta may remain in prediction.
-        target_cursor_move(&mut h, 2);
-        h.driver.now = h.driver.cursor.pending.as_ref().unwrap().at + cursor::MAX_WAIT;
-        h.driver.cursor_resume();
-        assert!(
-            (h.driver.adapter.router().local_pointer().unwrap().x - initial.x - target_cursor_step(&h)).abs() < 1e-9
-        );
     }
 }
 
@@ -3164,7 +2599,11 @@ fn source_foreground_driver_follows_departure_return_and_live_policy() {
     let wait = |expected: &[bool], driver: &mut Driver| {
         // An ordered fence proves the fake backend processed the transition too.
         let done = Arc::new(std::sync::atomic::AtomicU8::new(0));
-        driver.inject.push(InjectItem::UpdateFence(done.clone()));
+        driver.inject.push(InjectItem::OwnerFence {
+            state: done.clone(),
+            failures: Arc::default(),
+            expect_released: false,
+        });
         while done.load(Ordering::Acquire) == 0 {
             std::thread::yield_now();
         }
@@ -3209,7 +2648,11 @@ fn source_foreground_driver_restores_on_normal_return() {
     h.driver.adapter.router_mut().return_pointer_home();
     h.driver.outputs(None);
     let done = Arc::new(std::sync::atomic::AtomicU8::new(0));
-    h.driver.inject.push(InjectItem::UpdateFence(done.clone()));
+    h.driver.inject.push(InjectItem::OwnerFence {
+        state: done.clone(),
+        failures: Arc::default(),
+        expect_released: false,
+    });
     while done.load(Ordering::Acquire) == 0 {
         std::thread::yield_now();
     }
@@ -3275,264 +2718,4 @@ fn uncontrollable_input_owner_observes_local_click_commit_without_voting() {
     h.driver.command(InputCommand::Controllable(true));
     assert!(!h.driver.adapter.router().paused());
     assert_eq!(h.driver.adapter.router().focus_claim(), (100, peer()));
-}
-
-#[test]
-fn auto_unlock_requires_accepted_entry_and_consumes_one_source_reply() {
-    let mut h = Harness::new();
-    let (mut read, _) = h.outbound(1);
-    let (writer, _) = h.inbound(1);
-    opening(&writer, &remote(), true);
-    h.attach();
-    drain(&mut read);
-    h.driver.command(InputCommand::MovePointerTo(peer()));
-    h.driver.command(InputCommand::SessionLocked(Some(true)));
-    let epoch = h.driver.adapter.router().focus().epoch + 1;
-    let enter = Message::Control(ControlMsg::FocusEnter {
-        epoch,
-        display: "screen".into(),
-        pos: oink_foundation::Point::new(4., 4.),
-        scope: Some(input_scope(&h.driver)),
-        pointer_source: Some(peer()),
-    });
-    h.driver.message(peer(), enter.clone());
-    assert_eq!(
-        drain(&mut read)
-            .iter()
-            .filter(|m| matches!(m,Message::Control(ControlMsg::UnlockQuery { epoch:e }) if *e==epoch))
-            .count(),
-        1
-    );
-    while h._main.try_recv().is_ok() {}
-    for _ in 0..2 {
-        h.driver.message(
-            peer(),
-            Message::Control(ControlMsg::UnlockReply { epoch, unlocked: true }),
-        );
-    }
-    assert_eq!(
-        std::iter::from_fn(|| h._main.try_recv().ok())
-            .filter(|m| matches!(m,MainCommand::UnlockAttempt {epoch:e, ..} if *e==epoch))
-            .count(),
-        1
-    );
-    h.driver.message(peer(), enter);
-    assert!(
-        !drain(&mut read)
-            .iter()
-            .any(|m| matches!(m, Message::Control(ControlMsg::UnlockQuery { .. })))
-    );
-}
-
-#[test]
-fn auto_unlock_uses_authoritative_lock_state_when_observer_cache_lags() {
-    struct AuthoritativeLocked(oink_test_support::input::FakeInput);
-    impl oink_input::InputBackend for AuthoritativeLocked {
-        fn start(&self, handler: oink_input::EventHandler) -> Result<(), oink_input::InputError> {
-            self.0.start(handler)
-        }
-        fn stop(&self) {
-            self.0.stop();
-        }
-        fn set_mode(&self, mode: oink_foundation::input::CaptureMode) -> Result<(), oink_input::InputError> {
-            self.0.set_mode(mode)
-        }
-        fn inject(&self, event: &oink_foundation::input::InjectEvent) -> Result<(), oink_input::InputError> {
-            self.0.inject(event)
-        }
-        fn cursor_position(&self) -> Result<oink_foundation::Point, oink_input::InputError> {
-            self.0.cursor_position()
-        }
-        fn feel_profile(&self) -> oink_foundation::input::FeelProfile {
-            self.0.feel_profile()
-        }
-        fn permissions(&self) -> oink_input::InputPermissions {
-            self.0.permissions()
-        }
-        fn session_locked(&self) -> Option<bool> {
-            Some(true)
-        }
-    }
-
-    let backend = Arc::new(AuthoritativeLocked(oink_test_support::input::FakeInput::new()));
-    let mut h = Harness::with_backend(backend);
-    let (mut read, _) = h.outbound(1);
-    let (writer, _) = h.inbound(1);
-    opening(&writer, &remote(), true);
-    h.attach();
-    drain(&mut read);
-    h.driver.command(InputCommand::MovePointerTo(peer()));
-    // The observer has not delivered SessionLocked yet; only the platform
-    // query in the FocusEnter path knows that the session is already locked.
-    let epoch = h.driver.adapter.router().focus().epoch + 1;
-    h.driver.message(
-        peer(),
-        Message::Control(ControlMsg::FocusEnter {
-            epoch,
-            display: "screen".into(),
-            pos: oink_foundation::Point::new(4., 4.),
-            scope: Some(input_scope(&h.driver)),
-            pointer_source: Some(peer()),
-        }),
-    );
-    assert_eq!(
-        drain(&mut read)
-            .iter()
-            .filter(|m| matches!(m, Message::Control(ControlMsg::UnlockQuery { epoch: e }) if *e == epoch))
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn auto_unlock_does_not_trigger_when_target_locked_with_focus() {
-    let mut h = Harness::new();
-    let (mut read, _) = h.outbound(1);
-    let (writer, _) = h.inbound(1);
-    opening(&writer, &remote(), true);
-    h.attach();
-    drain(&mut read);
-    h.driver.command(InputCommand::SessionLocked(Some(true)));
-    let epoch = h.driver.adapter.router().focus().epoch + 1;
-    h.driver.message(
-        peer(),
-        Message::Control(ControlMsg::FocusEnter {
-            epoch,
-            display: "screen".into(),
-            pos: oink_foundation::Point::new(4., 4.),
-            scope: Some(input_scope(&h.driver)),
-            pointer_source: Some(peer()),
-        }),
-    );
-    assert!(
-        !drain(&mut read)
-            .iter()
-            .any(|m| matches!(m, Message::Control(ControlMsg::UnlockQuery { .. })))
-    );
-}
-
-#[test]
-fn local_unlock_admission_survives_focus_leaving_before_first_character() {
-    use std::sync::mpsc;
-    let mut h = Harness::new();
-    let (_read, _) = h.outbound(1);
-    let (writer, _) = h.inbound(1);
-    opening(&writer, &remote(), true);
-    h.attach();
-    h.driver.command(InputCommand::SessionLocked(Some(true)));
-    let (busy, started) = mpsc::sync_channel(1);
-    let (release, wait) = mpsc::sync_channel(1);
-    let (done, _) = mpsc::sync_channel(1);
-    h.driver
-        .inject
-        .push(InjectItem::LocalUnlock(crate::auto_unlock::typing::Job::new(
-            Box::new(move |_| {
-                busy.send(()).unwrap();
-                wait.recv_timeout(Duration::from_secs(1)).unwrap();
-                Ok(())
-            }),
-            done,
-        )));
-    started.recv_timeout(Duration::from_secs(1)).unwrap();
-    let (reply, result) = mpsc::sync_channel(1);
-    let job = crate::auto_unlock::typing::Job::new(
-        Box::new(|allowed| {
-            if allowed.load(std::sync::atomic::Ordering::Acquire) {
-                Ok(())
-            } else {
-                Err("focus departure revoked admission")
-            }
-        }),
-        reply,
-    );
-    h.driver.command(InputCommand::LocalUnlock {
-        admission: LocalUnlockAdmission::Focus(h.driver.adapter.router().focus().epoch),
-        job,
-    });
-    h.driver.command(InputCommand::MovePointerTo(peer()));
-    release.send(()).unwrap();
-    assert!(result.recv_timeout(Duration::from_secs(1)).unwrap().is_ok());
-}
-
-#[test]
-fn only_a_remote_drop_of_this_devices_drag_marks_drag_use() {
-    use crate::usage_days::{Feature, captured};
-    use oink_foundation::content::{ClipId, Holder, OfferId};
-    use oink_routing::dnd::{DND_SEQ_BIT, SourceAction};
-    let mut h = Harness::new();
-    let (_reader, _) = h.outbound(1);
-    let (writer, _) = h.inbound(1);
-    opening(&writer, &remote(), true);
-    h.attach();
-    let source = |origin, action| {
-        Message::Dnd(DndMsg::Source {
-            offer: OfferId {
-                clip: ClipId {
-                    origin,
-                    seq: DND_SEQ_BIT | 1,
-                },
-                generation: 1,
-            },
-            holder: Holder {
-                device: peer(),
-                epoch: 1,
-            },
-            action,
-            cancel_at: None,
-        })
-    };
-    let local = h.driver.local;
-    assert!(captured(|| h.driver.message(peer(), source(local, SourceAction::Cancel))).is_empty());
-    assert!(captured(|| h.driver.message(peer(), source(peer(), SourceAction::StartDelivery))).is_empty());
-    assert_eq!(
-        captured(|| h.driver.message(peer(), source(local, SourceAction::StartDelivery))),
-        [Feature::Drag]
-    );
-}
-
-#[test]
-fn only_injected_remote_captured_input_marks_keyboard_mouse_use() {
-    use crate::usage_days::{Feature, captured};
-    use oink_foundation::input::KeyCode;
-    let backend = Arc::new(oink_test_support::input::FakeInput::new());
-    let mut h = Harness::with_backend(backend.clone());
-    let (_reader, _datagrams) = h.outbound(1);
-    let (writer, _motion) = h.inbound(1);
-    opening(&writer, &remote(), true);
-    h.attach();
-    let entered = captured(|| {
-        h.driver.message(
-            peer(),
-            Message::Control(ControlMsg::FocusEnter {
-                epoch: 2,
-                display: "screen".into(),
-                pos: oink_foundation::Point::new(5., 5.),
-                scope: Some(input_scope(&h.driver)),
-                pointer_source: Some(peer()),
-            }),
-        )
-    });
-    assert!(entered.is_empty(), "focus entry alone is not input");
-    let key = |pressed| InputMsg::Key {
-        code: KeyCode::keyboard(4),
-        pressed,
-    };
-    let start = h.driver.start;
-    let timed = Message::TimedInput {
-        time: CaptureTime(7),
-        input: key(true),
-    };
-    assert_eq!(
-        captured(|| h.driver.received(peer(), timed, start, false)),
-        [Feature::KeyboardMouse]
-    );
-    while !backend
-        .take_injected()
-        .iter()
-        .any(|event| matches!(event, InjectEvent::Key { pressed: true, .. }))
-    {
-        std::thread::yield_now();
-    }
-    // Untimed input is never a peer's capture (router-made releases and syncs).
-    assert!(captured(|| h.driver.message(peer(), Message::Input(key(false)))).is_empty());
 }

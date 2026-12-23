@@ -48,10 +48,9 @@ fn unreadable_group_keeps_ipc_and_reset_starts_sharing_in_same_node() {
             input: input.clone(),
             displays: vec![],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: false,
+            native_surfaces: false,
         }))
         .unwrap();
     let identity = node.id();
@@ -160,10 +159,9 @@ fn occupied_network_ports_do_not_prevent_required_ipc_or_actual_port_facts() {
                 input,
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             },
             IpcMode::Required,
         )

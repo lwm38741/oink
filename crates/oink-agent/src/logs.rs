@@ -5,7 +5,7 @@
 //! 日志不含按键与剪贴板内容（各模块只记录类型、长度）。
 //!
 //! Ordinary log levels come from typed local preferences. The UI ring is capped
-//! at INFO; the independent diagnostic layer always receives its audited events.
+//! at INFO; storage is bounded by the configured log limit.
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -22,8 +22,6 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::api::{LogLevel, LogLine};
 
-#[cfg(all(test, debug_assertions))]
-mod exit_tests;
 use oink_foundation::logging::{FileWriter, RollingFiles};
 
 static FILE_WRITER: OnceLock<FileWriter> = OnceLock::new();
@@ -41,7 +39,8 @@ pub fn set_max_mb(mb: u64) -> std::io::Result<()> {
 /// Owned by the application entry boundary, outside every role's error handler.
 /// Static subscribers are never dropped at process exit, so explicitly wait for
 /// all records queued before the boundary returns or unwinds.
-pub(crate) struct FlushOnExit;
+#[derive(Debug)]
+pub struct FlushOnExit;
 impl Drop for FlushOnExit {
     fn drop(&mut self) {
         flush();
@@ -110,11 +109,6 @@ pub fn init() {
 /// Initialize the background role's ordinary file and UI-ring logging.
 pub fn init_service() {
     install(configured_level(), file_writer("oink"));
-    #[cfg(target_os = "macos")]
-    set_native_exception_capture(crate::config::AgentConfig::load().map_or_else(
-        |_| crate::config::Settings::default().diagnostics_enabled,
-        |config| config.settings.diagnostics_enabled,
-    ));
 }
 
 /// The Windows pre-login backend's own file in the machine-level log directory
@@ -127,12 +121,6 @@ pub fn init_prelogin() {
 /// Initialize the UI role's separate ordinary log file.
 pub fn init_ui() {
     install(configured_level(), file_writer("oink-ui"));
-}
-
-/// The local replacement continuation outlives the backend that launched it.
-/// Its entry boundary drains its own log even when stderr is /dev/null.
-pub fn init_update() {
-    install(configured_level(), file_writer("oink-update-worker"));
 }
 
 /// Ordinary logs and diagnostics share the platform log root and separate budgets.
@@ -160,7 +148,7 @@ fn file_writer(prefix: &str) -> Option<FileWriter> {
 }
 
 fn local_log_metadata(metadata: &tracing::Metadata<'_>) -> bool {
-    !crate::diagnostics::bundle_only_target(metadata.target())
+    !bundle_only_target(metadata.target())
 }
 
 fn local_log_filter<S: Subscriber>() -> impl tracing_subscriber::layer::Filter<S> {
@@ -248,7 +236,6 @@ fn install(directive: &str, file: Option<FileWriter>) {
                 .with_filter(stderr_filter.and(local_log_filter())),
         )
         .with(file_layer)
-        .with(crate::diagnostics::DiagnosticsLayer)
         .with(RingLayer.with_filter(ring_filter.and(LevelFilter::INFO).and(local_log_filter())))
         .try_init();
     if result.is_ok() {
@@ -524,28 +511,15 @@ mod tests {
     }
 }
 
-/// Observe before native unwinding destroys the throwing frames. Raw NSException
-/// text is kept in a bounded local sidecar, outside ordinary logs/ZIPs/telemetry.
-/// This follows local diagnostic recording, independently of upload consent.
-#[cfg(target_os = "macos")]
-pub(crate) fn set_native_exception_capture(enabled: bool) {
-    static CAPTURE: OnceLock<Mutex<Option<oink_crash::objc::Capture>>> = OnceLock::new();
-    let mut slot = CAPTURE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let directory = log_dir().join("NativeExceptions");
-    if enabled {
-        if slot.is_none() {
-            match oink_crash::objc::Capture::start(&directory) {
-                Ok(capture) => *slot = Some(capture),
-                Err(error) => tracing::warn!(%error, "native exception diagnostic capture unavailable"),
-            }
-        }
-    } else {
-        slot.take();
-        if let Err(error) = oink_crash::objc::erase(&directory) {
-            tracing::warn!(%error, "native exception diagnostic cleanup failed");
-        }
-    }
+pub(crate) fn bundle_only_target(target: &str) -> bool {
+    matches!(
+        target,
+        "oink_transfer_diagnostics"
+            | "oink_pacing_diagnostics"
+            | "oink_collection_diagnostics"
+            | "oink_audio_diagnostics"
+            | "oink_overlay_diagnostics"
+            | "oink_windows_external_input"
+            | "oink_touchpad_diagnostics"
+    )
 }

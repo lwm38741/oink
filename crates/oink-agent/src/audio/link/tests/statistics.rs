@@ -25,50 +25,6 @@ async fn measurement_clock_does_not_republish_idle_state_and_source_phase_is_typ
     running.stop().await;
 }
 
-#[tokio::test]
-async fn local_audio_quality_samples_without_a_ui_and_flushes_on_receiver_retirement() {
-    let mut running = Running::new().await;
-    let history = Arc::new(Mutex::new(crate::audio_quality::History::default()));
-    let captured = history.clone();
-    running.owners[1].on_quality = Some(Arc::new(move |at, observations, output, final_bucket| {
-        if let Some(output) = output {
-            lock(&captured).record_output(output);
-        }
-        let named = observations.into_iter().map(|o| ("Source".into(), o));
-        if final_bucket {
-            lock(&captured).flush(at, named);
-        } else {
-            lock(&captured).record(at, named);
-        }
-    }));
-    running.claim(1, true);
-    running.until(|r| r.owners[0].capture.is_some()).await;
-    for _ in 0..8 {
-        running.supply(0, 0.1);
-    }
-    running
-        .until(|r| {
-            r.owners[1].receivers.values().any(|r| {
-                // This fixture's fake output has no RT worker; consume the real
-                // QUIC handoff explicitly, as the existing silence tests do.
-                let _ = r.reader.read();
-                r.reader.payload_bytes() > 0
-            })
-        })
-        .await;
-    let now = Instant::now();
-    running.owners[1].quality_at = now - Duration::from_millis(250);
-    running.owners[1].publish_at(AudioPhase::Idle, now);
-    let at = (oink_audio::diagnostics::monotonic_us(now).max(0) / 1000) as u64;
-    let view = lock(&history).view(at);
-    assert_eq!(view.sources.len(), 1);
-    assert!(view.sources[0].bitrate_kbps > 0.);
-    running.owners[1].receivers.clear();
-    let view = lock(&history).view(at);
-    assert_eq!(view.sources[0].bitrate_kbps, 2304.);
-    running.stop().await;
-}
-
 #[test]
 fn speaker_and_microphone_sleep_keep_quality_counters_idle_and_wake_on_media() {
     use crate::streams::audio::{ForwardFrom, MediaReader};

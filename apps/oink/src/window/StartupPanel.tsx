@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, EmptyState, Icon, OinkProvider, Spinner, Toaster, toast } from 'oink-ui';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { startupKind, startupMessages } from '../i18n/problems';
-import { useLanguage, tr } from '../i18n';
+import { useLanguage } from '../i18n';
 import { shell } from '../api/client';
 import { transport } from '../api/transport';
 import { PauseGlyph } from '../devices/icons';
@@ -18,13 +18,13 @@ export function StartupPanel({ raw }: { raw: string }) {
   const [details, setDetails] = useState<string | null>(null);
   const diagnostic = async () => {
     const latest = await transport.shell<string>('startup_details');
-    return [`Oink ${version}`, kind, raw, latest].join('\n');
+    return [`KVM Lite ${version}`, kind, raw, latest].join('\n');
   };
   const run = (action: () => Promise<unknown>) => void action().catch(() => toast.danger({title: zh ? '操作失败' : 'Action failed'}));
-  const retry = ['stopped','disabled','session','update','exited'].includes(kind);
-  const download = kind === 'missing' || kind === 'update';
+  const retry = ['stopped','disabled','session','exited'].includes(kind);
+  const download = kind === 'missing';
   return <div className="boot-wrap"><div className="boot-content">
-    <EmptyState className="boot" data-tone={kind} icon={kind === 'waiting' ? <Spinner/> : kind === 'rdp' ? <PauseGlyph/> : <Icon name={kind === 'session' ? 'user' : kind === 'update' ? 'refresh' : 'alert'}/>}
+    <EmptyState className="boot" data-tone={kind} icon={kind === 'waiting' ? <Spinner/> : kind === 'rdp' ? <PauseGlyph/> : <Icon name={kind === 'session' ? 'user' : 'alert'}/>}
       title={zh ? titleZh : titleEn} description={zh ? descZh : descEn} actions={<>
         {download && <Button variant="accent" onClick={() => run(() => shell.openUrl('https://github.com/oinkvm/oink/releases/latest'))}><Icon name="download"/>{zh ? '下载安装包' : 'Download installer'}</Button>}
         {retry && <Button variant={download ? undefined : 'accent'} onClick={() => run(() => transport.shell('startup_retry'))}>{zh ? '重试' : 'Retry'}</Button>}
@@ -44,9 +44,9 @@ export function StartupWindow({raw}: {raw: string}) {
   useEffect(() => revealWhenReady(() => void shell.ready()), []);
   return <OinkProvider locale={language === 'zh-Hans' ? 'zh-CN' : 'en-US'}><div className="oink-app" data-view="main" data-platform="win">
     <div className="win-shadow" aria-hidden="true"><div className="win-shadow__shape"/></div>
-    <DesktopWindow ref={setContainer} platform="win" state={{maximized:false,minimized:false,closed:false}} active title={tr('显示器排列')}
+    <DesktopWindow ref={setContainer} platform="win" state={{maximized:false,minimized:false,closed:false}} active title="KVM Lite"
       onMinimize={() => void getCurrentWindow().minimize()} onToggleMaximize={() => void getCurrentWindow().toggleMaximize()} onClose={() => void shell.close()}
-      onActivate={() => {}} navOpen={false} nav={() => null} onToggleNav={() => {}} onSideAction={action => { if (action === 'quit') void shell.quit(); }} version={version}>
+      onActivate={() => {}} navOpen={false} nav={() => null} onSideAction={action => { if (action === 'quit') void shell.quit(); }} version={version}>
       <div className="disp"><div className="disp__canvas"><StartupPanel key={raw} raw={raw}/></div></div>
     </DesktopWindow><ResizeEdges platform="win"/>{container && <Toaster container={container}/>}
   </div></OinkProvider>;

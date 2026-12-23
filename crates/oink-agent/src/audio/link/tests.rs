@@ -2739,12 +2739,12 @@ async fn default_output_callbacks_publish_coalesced_facts_without_being_an_exit(
         wake();
         running.owners[0].local_output.tick(now + Duration::from_millis(ms));
         running.owners[0].publish_observations().unwrap();
-        // Deliver an unrelated native observation inside the coalescing window.
-        // Device Facts share a sequence with link/RTT and display observations.
+        // A display event must not prematurely flush a coalesced audio update.
         running.owners[0]
             .group
-            .publish_native_arrangement(format!("synthetic-arrangement-{ms}"))
-            .unwrap();
+            .local_displays_changed(vec![crate::config_module::runtime_tests::display(&format!(
+                "test-{ms}"
+            ))]);
         assert_eq!(running.owners[0].published_observations, initial);
     }
     running.owners[0].local_output.tick(now + Duration::from_millis(200));

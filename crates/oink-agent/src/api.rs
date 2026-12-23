@@ -16,12 +16,6 @@ pub use preference_patch::PreferencePatch;
 pub(crate) mod request_context;
 pub use preferences::UiPreferences;
 
-pub use oink_update::Error as UpdateError;
-pub use oink_update::{
-    catalog::Kind as UpdateKind,
-    policy::{Command as UpdateCommand, UpdateStatus},
-};
-
 pub use oink_autostart::{LaunchAtLoginState, LaunchAtLoginStatus};
 
 use std::fmt;
@@ -146,10 +140,6 @@ impl From<&ScreenKey> for dl::ScreenId {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum ApiError {
-    /// An updater refusal is a domain result, not a lost backend connection.
-    UpdateFailed {
-        update_error: oink_update::Error,
-    },
     /// 服务未运行或尚未就绪。
     Unavailable {
         #[serde(default)]
@@ -193,7 +183,6 @@ pub enum ApiError {
 impl ApiError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::UpdateFailed { .. } => "update_failed",
             Self::Unavailable { .. } => "unavailable",
             Self::NotFound { .. } => "not_found",
             Self::InvalidArgument { .. } => "invalid_argument",
@@ -210,7 +199,6 @@ impl ApiError {
     pub fn problem(&self) -> crate::device_cards::UserFacingProblem {
         use crate::device_cards::{UserFacingCode as Code, UserFacingProblem};
         let code = match self {
-            Self::UpdateFailed { .. } => Code::StateConflict,
             Self::Unavailable { .. } => Code::LocalServiceUnavailable,
             Self::NotFound { .. } => Code::DeviceUnavailable,
             Self::InvalidArgument { .. } => Code::InvalidValue,
@@ -232,7 +220,6 @@ impl ApiError {
     }
     pub fn message(&self) -> &str {
         match self {
-            Self::UpdateFailed { .. } => "update command rejected",
             Self::InvalidAddress => "invalid_address",
             Self::NotMember => "not_member",
             Self::PersistenceFailed => "persistence_failed",
@@ -251,10 +238,7 @@ impl ApiError {
 impl Serialize for ApiError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let fields = if matches!(
-            self,
-            Self::UpdateFailed { .. } | Self::Unavailable { .. } | Self::InvalidArgument { .. }
-        ) {
+        let fields = if matches!(self, Self::Unavailable { .. } | Self::InvalidArgument { .. }) {
             3
         } else {
             2
@@ -265,9 +249,7 @@ impl Serialize for ApiError {
         if let Self::Unavailable { message } | Self::InvalidArgument { message } = self {
             value.serialize_field("message", message)?;
         }
-        if let Self::UpdateFailed { update_error } = self {
-            value.serialize_field("update_error", update_error)?;
-        }
+
         value.end()
     }
 }
@@ -434,7 +416,6 @@ pub struct Overview {
     pub focus_lock: Option<DeviceSummary>,
     pub focus: Option<Focus>,
     /// 首次启动引导是否已完成；未完成时界面显示引导。
-    pub onboarding_done: bool,
     pub alerts: Vec<Alert>,
 }
 
@@ -624,24 +605,6 @@ pub struct Screen {
 impl Screen {
     pub fn rect(&self) -> Rect {
         Rect::new(self.origin.x, self.origin.y, self.size.w, self.size.h)
-    }
-}
-
-/// A current desktop wallpaper thumbnail used as the screen canvas background.
-/// 没有缩略图的屏幕不在列表里，界面按没有壁纸的样式画。
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScreenWallpaper {
-    pub key: ScreenKey,
-    /// 内容的版本（内容相同则相同）：界面用它判断要不要换图。
-    pub rev: String,
-    /// 图片的 data URL（服务给出的是按屏幕宽高比裁剪的 JPEG，长边约 480 px）。
-    pub image: String,
-}
-
-/// 壁纸可能是私人照片：调试输出里不带图片。
-impl std::fmt::Debug for ScreenWallpaper {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ScreenWallpaper({} B)", self.image.len())
     }
 }
 
@@ -1060,14 +1023,9 @@ pub struct InputSettings {
     /// Physical source preference, persisted only by this device.
     #[serde(default = "default_true")]
     pub forward_wheel_by_lines: bool,
-    /// Unlock other devices when this one is unlocked by its user. Local
-    /// preference, never replicated to peers; default off.
-    #[serde(default)]
-    pub sync_unlock_others: bool,
     /// Read-only live native injector availability; absent means unavailable.
     #[serde(default)]
     pub contacts_injection_available: bool,
-    pub emergency_hold_ms: u32,
     pub device_gain: f64,
     pub scroll: ScrollSettings,
     pub pointer: PointerSettings,
@@ -1080,15 +1038,6 @@ pub struct InputSettings {
     /// Respond to group user activity by waking displays.
     #[serde(default = "default_return_pointer_on_display_sleep")]
     pub wake_displays_on_input: bool,
-    /// Group-wide circle gesture / trail switch, persisted and synchronized with LayoutSettings.
-    #[serde(default = "default_true")]
-    pub cursor_trail: bool,
-    /// Group-wide ribbon-point lifetime (100–60000 ms), synchronized with LayoutSettings.
-    #[serde(
-        default = "oink_display::layout::default_cursor_trail_duration_ms",
-        deserialize_with = "oink_display::layout::deserialize_cursor_trail_duration_ms"
-    )]
-    pub cursor_trail_duration_ms: u32,
     /// Group setting stored and shared with the layout.
     pub gap_travel: bool,
 }
@@ -1106,225 +1055,6 @@ fn default_return_pointer_on_display_sleep() -> bool {
 
 fn default_true() -> bool {
     true
-}
-
-// ───────────────── 剪贴板设置（net：剪贴板同步；core 保存） ─────────────────
-
-/// Per-device disk cache snapshots; no content names or paths.
-pub use oink_clipboard::cache::{CacheClear, CacheUsage};
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CacheDevice {
-    pub device: DeviceKey,
-    pub usage: CacheUsage,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CacheDeviceClear {
-    pub device: DeviceKey,
-    pub result: CacheClear,
-}
-
-/// Settings IPC retains its original format fields, always true. Format choices
-/// are neither stored locally nor applied; received legacy values are ignored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(from = "oink_clipboard::policy::Settings")]
-pub struct ClipboardSettings {
-    pub receive: bool,
-    pub send: bool,
-    pub remove_ds_store: bool,
-    pub dedupe: bool,
-}
-impl Default for ClipboardSettings {
-    fn default() -> Self {
-        oink_clipboard::policy::Settings::default().into()
-    }
-}
-impl From<oink_clipboard::policy::Settings> for ClipboardSettings {
-    fn from(settings: oink_clipboard::policy::Settings) -> Self {
-        Self {
-            receive: settings.receive,
-            send: settings.send,
-            remove_ds_store: settings.remove_ds_store,
-            dedupe: settings.dedupe,
-        }
-    }
-}
-impl From<ClipboardSettings> for oink_clipboard::policy::Settings {
-    fn from(settings: ClipboardSettings) -> Self {
-        Self {
-            receive: settings.receive,
-            send: settings.send,
-            remove_ds_store: settings.remove_ds_store,
-            dedupe: settings.dedupe,
-        }
-    }
-}
-impl Serialize for ClipboardSettings {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut fields = serializer.serialize_struct("ClipboardSettings", 9)?;
-        fields.serialize_field("receive", &self.receive)?;
-        fields.serialize_field("send", &self.send)?;
-        fields.serialize_field("text", &true)?;
-        fields.serialize_field("rich_text", &true)?;
-        fields.serialize_field("images", &true)?;
-        fields.serialize_field("files", &true)?;
-        fields.serialize_field("custom", &true)?;
-        fields.serialize_field("remove_ds_store", &self.remove_ds_store)?;
-        fields.serialize_field("dedupe", &self.dedupe)?;
-        fields.end()
-    }
-}
-pub use oink_clipboard::received::{Cleanup as ReceivedFilesCleanup, Usage as ReceivedFilesUsage};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClipKind {
-    Text,
-    Html,
-    Rtf,
-    Image,
-    Files,
-    Custom,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ClipOutcome {
-    Synced,
-    /// 没有同步：`reason` 为给人看的原因（超过上限、该类型已关闭）。
-    Skipped {
-        reason: String,
-    },
-    Failed {
-        message: String,
-    },
-}
-
-/// 最近的剪贴板同步记录。**不含内容**，只有类型与大小（隐私）。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ClipActivity {
-    pub at_ms: i64,
-    pub from_name: String,
-    pub kinds: Vec<ClipKind>,
-    pub bytes: u64,
-    pub outcome: ClipOutcome,
-}
-
-/// Current incoming file offer/transfer. Contains progress, never file contents.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FileTransferStatus {
-    pub id: String,
-    pub from_name: String,
-    pub done: u64,
-    pub total: u64,
-    pub files_done: usize,
-    pub files: usize,
-    pub phase: FileTransferPhase,
-    pub message: Option<String>,
-}
-
-/// Local macOS File Provider enablement, independent of clipboard transfer progress.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileProviderState {
-    Unsupported,
-    Checking,
-    Unregistered,
-    NotEnabled,
-    Available,
-    Disconnected,
-    Error,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileProviderStatus {
-    #[serde(default)]
-    pub reason: Option<oink_clipboard::FileProviderReason>,
-    pub state: FileProviderState,
-    /// A remote clipboard/drag has actually attempted to use the provider this session.
-    pub needed: bool,
-    /// An explicit or automatic request to open Finder is queued or running.
-    pub opening: bool,
-    pub detail: Option<String>,
-}
-
-impl Default for FileProviderStatus {
-    fn default() -> Self {
-        Self {
-            state: FileProviderState::Unsupported,
-            reason: None,
-            needed: false,
-            opening: false,
-            detail: None,
-        }
-    }
-}
-
-/// Device-local experiment setting and its nonblocking runtime snapshot.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileProviderPlaceholderStatus {
-    pub enabled: bool,
-    pub supported: bool,
-    /// Live inventory only; per-drag usage and timing belong to diagnostics.
-    pub stock: Option<FileProviderPlaceholderStock>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileProviderPlaceholderState {
-    Disabled,
-    Preparing,
-    Ready,
-    Empty,
-    CleanupPending,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileProviderPlaceholderStock {
-    pub state: FileProviderPlaceholderState,
-    pub ready_parents: u32,
-    pub files_per_parent: u32,
-    pub folders_per_parent: u32,
-    pub preparing: bool,
-    pub last_background_failure: Option<oink_clipboard::FileProviderReason>,
-    pub cleanup_pending: u32,
-}
-
-impl From<oink_clipboard::provider_preparation::PlaceholderPoolStatus> for FileProviderPlaceholderStock {
-    fn from(stock: oink_clipboard::provider_preparation::PlaceholderPoolStatus) -> Self {
-        // Outstanding retirement is visible even after off. Ready inventory
-        // remains usable while another parent is being prepared.
-        let state = if stock.cleanup_pending != 0 {
-            FileProviderPlaceholderState::CleanupPending
-        } else if !stock.enabled {
-            FileProviderPlaceholderState::Disabled
-        } else if stock.ready_parents != 0 {
-            FileProviderPlaceholderState::Ready
-        } else if stock.preparing {
-            FileProviderPlaceholderState::Preparing
-        } else {
-            FileProviderPlaceholderState::Empty
-        };
-        Self {
-            state,
-            ready_parents: stock.ready_parents,
-            files_per_parent: stock.files_per_parent,
-            folders_per_parent: stock.folders_per_parent,
-            preparing: stock.preparing,
-            last_background_failure: stock.last_background_failure,
-            cleanup_pending: stock.cleanup_pending,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileTransferPhase {
-    Pending,
-    Downloading,
-    Ready,
-    Failed,
-    Cancelled,
 }
 
 // ─────────────────────── 状态与诊断（core） ───────────────────────
@@ -1375,88 +1105,6 @@ pub struct OutputWindowStats {
     pub interruptions: u64,
     pub discontinuities: u64,
     pub missing_ms: f64,
-    #[serde(default)]
-    pub callbacks: u64,
-    #[serde(default)]
-    pub callback_over_budget: u64,
-    #[serde(default)]
-    pub native_timing_callbacks: u64,
-    #[serde(default)]
-    pub native_gap_frames: u64,
-    #[serde(default)]
-    pub callback_max_work_us: u64,
-    #[serde(default)]
-    pub callback_min_margin_us: Option<i64>,
-}
-
-/// A process-monotonic timestamp and the existing link RTT, in milliseconds.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct QualitySample {
-    pub at_ms: u64,
-    pub rtt_ms: Option<f64>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PeerQuality {
-    /// Five-minute statistics; the existing scalar fields describe one minute.
-    pub stats_5m: LatencyWindowStats,
-    pub device: DeviceKey,
-    pub name: String,
-    pub path: LinkKind,
-    pub samples: Vec<QualitySample>,
-    pub current_ms: Option<f64>,
-    pub p50_ms: Option<f64>,
-    pub p90_ms: Option<f64>,
-    pub p99_ms: Option<f64>,
-    pub max_ms: Option<f64>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ConnectionQuality {
-    pub revision: u64,
-    pub sampled_at_ms: u64,
-    pub peers: Vec<PeerQuality>,
-}
-
-/// Local receive history; never part of audio wire messages or Facts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AudioQualitySample {
-    pub at_ms: u64,
-    pub buffer_ms: Option<f64>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AudioSourceQuality {
-    /// Five-minute statistics; the existing scalar fields describe one minute.
-    pub stats_5m: AudioWindowStats,
-    #[serde(default)]
-    pub kind: oink_audio::media::Kind,
-    pub device: DeviceKey,
-    pub name: String,
-    pub samples: Vec<AudioQualitySample>,
-    pub buffer_avg_ms: Option<f64>,
-    pub bitrate_kbps: f64,
-    pub interruptions: u64,
-    pub output_interruptions: u64,
-    pub discontinuities: u64,
-    pub concealed_ms: f64,
-    pub late_packets: u64,
-    pub glitches: Vec<oink_audio::sink::DropoutBucket>,
-}
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AudioQuality {
-    pub revision: u64,
-    pub sampled_at_ms: u64,
-    pub sources: Vec<AudioSourceQuality>,
-    pub output: Option<AudioOutputQuality>,
-}
-
-/// Native output processing/timeline; contributors retain attributed gap counts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AudioOutputQuality {
-    /// Five-minute statistics; the existing scalar fields describe one minute.
-    pub stats_5m: OutputWindowStats,
-    pub interruptions: u64,
-    pub discontinuities: u64,
-    pub missing_ms: f64,
-    pub glitches: Vec<oink_audio::sink::DropoutBucket>,
     #[serde(default)]
     pub callbacks: u64,
     #[serde(default)]
@@ -1556,19 +1204,6 @@ pub struct LogLine {
     pub message: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DiagnosticsBundle {
-    /// 本机诊断 ZIP 路径（脱敏记录与环境；不含键码、设备名或剪贴板内容）。
-    pub path: String,
-    pub bytes: u64,
-    pub cutoff_complete: Option<bool>,
-    pub included_device_count: Option<usize>,
-    pub missing_device_count: Option<usize>,
-}
-
-/// Display-only enrichment at the local API boundary. Never part of recorder storage or wire data.
-pub type DiagnosticRecorderStatus = crate::diagnostics::RecorderStatus;
-
 /// Audio-owner samples; no settings, lifecycle, permission or error fields.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AudioStatistics {
@@ -1590,20 +1225,6 @@ pub struct DeviceAudioStatistics {
     pub send_dropped: u64,
     pub outputs: Vec<oink_audio::OutputLatency>,
     pub receivers: Vec<oink_audio::ReceiverReport>,
-}
-/// Recorder-worker samples; control transitions remain DiagnosticsStatus.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct DiagnosticStatistics {
-    pub bytes: u64,
-    pub queued: usize,
-    pub dropped: u64,
-    pub errors: u64,
-    pub segments: usize,
-    pub oldest_utc_us: Option<i64>,
-    pub newest_utc_us: Option<i64>,
-    pub corrupt_segments: u64,
-    pub discarded_segments: crate::diagnostics::DiscardCounts,
-    pub evicted_segments: u64,
 }
 
 // ─────────────────────── 权限与引导（core） ───────────────────────
@@ -1701,10 +1322,7 @@ pub enum ApiEvent {
         token: String,
         keys: Vec<String>,
     },
-    LayoutProfiles(crate::layout_profiles::types::LayoutProfilesState),
-    LayoutProfileOperation(crate::layout_profiles::types::OperationEvent),
-    ConnectionQuality(ConnectionQuality),
-    AudioQuality(AudioQuality),
+
     NearbyChanged {
         revision: crate::device_cards::DecimalU64,
         upserts: Vec<pairing::NearbyRow>,
@@ -1752,22 +1370,12 @@ pub enum ApiEvent {
     DeviceCards(crate::device_cards::DeviceCardsView),
     DeviceCardSignals(crate::device_cards::DeviceCardSignals),
     DeviceControlCompleted(crate::device_cards::DeviceControlCompleted),
-    BlockedDevices {
-        snapshot: crate::device_cards::BlockedDevicesSnapshot,
-    },
+
     UiPreferences(UiPreferences),
-    /// Local update drain: exit only the UI client, without stopping its backend.
-    ExitForUpdate,
-    UpdateStatusChanged(UpdateStatus),
-    /// Ephemeral local notice only; never replayed in a state query.
-    DndExportFailed(oink_foundation::dnd::ExportFailure),
-    /// One local, non-replayed preparation failure. Contains no file metadata.
-    DndPreparationFailed(String),
-    DiagnosticsStatus(DiagnosticRecorderStatus),
-    ReportStatusChanged(crate::telemetry::ReportStatus),
+
     /// Source-owned measurements, published at most once per second / three seconds.
     AudioStats(AudioStatistics),
-    DiagnosticsStats(DiagnosticStatistics),
+
     LaunchAtLogin(LaunchAtLoginStatus),
     Audio(oink_audio::Status),
     GameMode(GameModeStatus),
@@ -1788,16 +1396,6 @@ pub enum ApiEvent {
     /// core
     InputSettings(InputSettings),
     /// core
-    CacheUsage(Vec<CacheDevice>),
-    ReceivedFilesUsage(ReceivedFilesUsage),
-    ClipboardSettings(ClipboardSettings),
-    /// net
-    ClipActivity(ClipActivity),
-    FileTransfer(Option<FileTransferStatus>),
-    FileProviderStatus(FileProviderStatus),
-    /// A file publication needs a user-initiated enable action.
-    FileProviderRequired,
-    /// core
     Permissions(Vec<PermissionItem>),
     /// core：每秒一次的连接质量。
     Stats(Vec<PeerStatus>),
@@ -1813,9 +1411,7 @@ pub enum ApiEvent {
     TogglePanel(crate::backend::PanelAnchor),
     /// Windows backend asks the tray/UI process to explicitly reopen both processes.
     ReopenOink,
-    /// core：某块屏幕的壁纸缩略图变了（本机的或其他设备的）；界面重新调用 `wallpapers`。
-    /// 事件本身不带图片。
-    Wallpapers,
+
     /// Local input measurements, from the same ordinary statistics clock.
     InputStats(oink_input::timing::Sample),
 }
@@ -1842,24 +1438,6 @@ pub struct SubscriptionId(pub u64);
 /// 界面调用服务进程的接口。实现必须线程安全；命令可能阻塞（例如 `connect_by_ip` 等待网络），
 /// 界面在后台线程调用。
 pub trait AgentApi: Send + Sync {
-    fn auto_unlock_status(&self) -> ApiResult<crate::auto_unlock::Status> {
-        Err(ApiError::Unavailable {
-            message: "自动解锁不可用".into(),
-        })
-    }
-    fn save_auto_unlock(&self, _password: crate::auto_unlock::Password) -> ApiResult<()> {
-        Err(ApiError::Unavailable {
-            message: "自动解锁不可用".into(),
-        })
-    }
-    fn disable_auto_unlock(&self) -> ApiResult<()> {
-        Err(ApiError::Unavailable {
-            message: "自动解锁不可用".into(),
-        })
-    }
-
-    fn layout_profile_command(&self, command: crate::layout_profiles::types::Command) -> ApiResult<serde_json::Value>;
-
     fn device_cards(&self) -> ApiResult<crate::device_cards::DeviceCardsView>;
     fn invoke_device_card_action(
         &self,
@@ -1955,9 +1533,7 @@ pub trait AgentApi: Send + Sync {
         after_event_id: crate::device_cards::DecimalU64,
     ) -> ApiResult<Vec<pairing::PairingEvent>>;
     fn ack_pairing_event(&self, event_id: crate::device_cards::DecimalU64) -> ApiResult<()>;
-    fn blocked_devices(&self) -> ApiResult<crate::device_cards::BlockedDevicesSnapshot>;
-    fn block(&self, operation_id: String, device: DeviceKey) -> ApiResult<crate::device_cards::BlockReply>;
-    fn unblock(&self, operation_id: String, device: DeviceKey) -> ApiResult<crate::device_cards::BlockReply>;
+
     fn notify(&self, notification: Notification) -> ApiResult<Option<NotificationReceipt>>;
     fn ui_preferences(&self) -> ApiResult<UiPreferences>;
     fn set_ui_preferences(&self, settings: PreferencePatch<UiPreferences>) -> ApiResult<UiPreferences>;
@@ -2006,51 +1582,13 @@ pub trait AgentApi: Send + Sync {
     fn layout(&self) -> ApiResult<Layout>;
     /// 保存完整布局（精确采用位置与尺寸，可用于撤销/恢复测量结果），同步给组内所有设备。
     fn save_layout(&self, placements: Vec<Placement>) -> ApiResult<Layout>;
-    fn set_screen_gain(&self, screen: ScreenKey, gain: f64) -> ApiResult<()>;
-    fn set_screen_remote_gain(&self, screen: ScreenKey, gain: f64) -> ApiResult<()>;
-    fn set_screen_hidden(&self, screen: ScreenKey, hidden: bool) -> ApiResult<()>;
-    /// Briefly identify screens on this device and attached peers.
-    /// 各屏幕（本机的与其他设备的）当前桌面壁纸的缩略图。`refresh` 为真时另外让服务重新读一次本机的
-    /// 壁纸（界面打开布局页时；不等它读完，有变化时发 [`ApiEvent::Wallpapers`]）。
-    fn wallpapers(&self, _refresh: bool) -> ApiResult<Vec<ScreenWallpaper>>;
 
-    fn preview_layout_projection(
-        &self,
-        gesture: u64,
-        placements: Vec<Placement>,
-        affected: Vec<ScreenKey>,
-        ended: bool,
-        arrangement: Option<Box<crate::layout_profiles::types::ArrangementSnapshot>>,
-    ) -> ApiResult<()>;
+    fn set_screen_hidden(&self, screen: ScreenKey, hidden: bool) -> ApiResult<()>;
 
     // Layout editing delegates to the corresponding layout geometry operations.
-    /// Preview a screen origin in reference-ratio coordinates without changing the layout.
-    /// Return None when the screen cannot be placed at that position.
-    fn preview_move_screen(&self, screen: ScreenKey, origin: Point) -> ApiResult<Option<LayoutGeometry>>;
-    /// 整台设备拖动 `delta` 的预览（`Layout::preview_move_device`）。
-    fn preview_move_device(&self, device: DeviceKey, delta: Point) -> ApiResult<Option<LayoutGeometry>>;
-    /// 放下（`Layout::move_screen`），保存并同步。
-    fn move_screen(&self, screen: ScreenKey, origin: Point) -> ApiResult<Layout>;
-    /// 整台设备放下（`Layout::move_device`），保存并同步。
-    fn move_device(&self, device: DeviceKey, delta: Point) -> ApiResult<Layout>;
-    /// 用户交互缩放（`Layout::resize_screen`，保持当前宽高比，来源变为 `Manual`，然后修复重叠），保存并同步。
-    fn set_screen_size(&self, screen: ScreenKey, size: Size) -> ApiResult<Layout>;
 
     // 输入设置（core）
-    /// One local default-off reliability grant; never synchronized to peers.
-    fn submit_crash_capsule(
-        &self,
-        _generation: u64,
-        _crash: oink_telemetry::SafeCrash,
-        _collected_at: u64,
-    ) -> ApiResult<()>;
-    fn report_status(&self) -> ApiResult<crate::telemetry::ReportStatus>;
-    fn set_report_consent(
-        &self,
-        _expected_generation: u64,
-        _choice: oink_telemetry::Choice,
-        _policy_version: u16,
-    ) -> ApiResult<()>;
+
     /// Local, ephemeral recorder lease; never persisted or synchronized.
     fn record_mouse_shortcut(&self, token: String, active: bool) -> ApiResult<()>;
     fn input_settings(&self) -> ApiResult<InputSettings>;
@@ -2085,52 +1623,12 @@ pub trait AgentApi: Send + Sync {
     }
     /// Enabling with an exit selected starts capture on every source in the group.
     fn set_audio_settings(&self, _settings: PreferencePatch<oink_audio::Settings>) -> ApiResult<()>;
-    fn cache_usage(&self, _device: Option<DeviceKey>) -> ApiResult<Vec<CacheDevice>>;
-    fn clear_cache(&self, _device: Option<DeviceKey>) -> ApiResult<CacheDeviceClear>;
-    fn received_files_usage(&self) -> ApiResult<ReceivedFilesUsage> {
-        Err(ApiError::Unsupported {
-            message: "received files".into(),
-        })
-    }
-    fn set_received_files_cleanup(&self, _cleanup: ReceivedFilesCleanup) -> ApiResult<()> {
-        Err(ApiError::Unsupported {
-            message: "received files".into(),
-        })
-    }
-    fn open_received_files(&self) -> ApiResult<()> {
-        Err(ApiError::Unsupported {
-            message: "received files".into(),
-        })
-    }
-    fn clipboard_settings(&self) -> ApiResult<ClipboardSettings>;
-    fn set_clipboard_settings(&self, settings: PreferencePatch<ClipboardSettings>) -> ApiResult<()>;
-    /// 最近的同步记录（新的在前，最多 50 条）。
-    fn clipboard_activity(&self) -> ApiResult<Vec<ClipActivity>>;
-    fn clipboard_transfer(&self) -> ApiResult<Option<FileTransferStatus>>;
-    fn fetch_clipboard_files(&self) -> ApiResult<()>;
-    fn cancel_clipboard_files(&self) -> ApiResult<()>;
-    /// Cached status; subscribing clients should also query once on connection/reconnection.
-    fn file_provider_status(&self) -> ApiResult<FileProviderStatus>;
-    /// Queue opening the hidden Oink root in Finder, never click the system Enable button.
-    fn open_file_provider_enable(&self) -> ApiResult<()>;
-    fn file_provider_placeholder_pool(&self) -> ApiResult<FileProviderPlaceholderStatus>;
-    fn set_file_provider_placeholder_pool(&self, _enabled: bool) -> ApiResult<()>;
 
     // 状态与诊断（core）
-    fn update_status(&self) -> ApiResult<UpdateStatus>;
-    fn update_command(&self, _command: UpdateCommand) -> ApiResult<UpdateStatus>;
-    fn connection_quality(&self) -> ApiResult<ConnectionQuality>;
-    fn audio_quality(&self) -> ApiResult<AudioQuality>;
+
     fn status(&self) -> ApiResult<StatusView>;
     /// 序号大于 `after` 的日志，最多 `limit` 条（取最新的）。
     fn logs(&self, after: Option<u64>, limit: u32) -> ApiResult<Vec<LogLine>>;
-    fn export_diagnostics(&self) -> ApiResult<DiagnosticsBundle> {
-        self.export_diagnostics_range(Some(30))
-    }
-    fn export_diagnostics_range(&self, last_minutes: Option<u32>) -> ApiResult<DiagnosticsBundle>;
-    fn diagnostics_folder(&self) -> ApiResult<String>;
-    fn diagnostics_status(&self) -> ApiResult<DiagnosticRecorderStatus>;
-    fn set_diagnostics_enabled(&self, _enabled: bool) -> ApiResult<()>;
 
     // 权限与引导（core）
     fn permissions(&self) -> ApiResult<Vec<PermissionItem>>;
@@ -2138,7 +1636,6 @@ pub trait AgentApi: Send + Sync {
     fn request_permission(&self, kind: PermissionKind) -> ApiResult<()>;
     /// 打开系统设置中对应的面板（[`PermissionKind::macos_settings_url`]）。
     fn open_permission_settings(&self, kind: PermissionKind) -> ApiResult<()>;
-    fn complete_onboarding(&self) -> ApiResult<()>;
 
     // OS-owned login registration.
     /// 系统里登录项的当前状态。只读、每次都问系统（用户可能在系统设置里关掉了它），不保存在 Oink 的设置里。
@@ -2173,27 +1670,6 @@ pub trait AgentApi: Send + Sync {
 #[serde(tag = "method", content = "params", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum Request {
-    AutoUnlockStatus,
-    SaveAutoUnlock {
-        password: crate::auto_unlock::Password,
-    },
-    DisableAutoUnlock,
-
-    LayoutProfiles,
-    CreateLayoutProfile(crate::layout_profiles::types::Create),
-    RenameLayoutProfile(crate::layout_profiles::types::Rename),
-    DeleteLayoutProfile(crate::layout_profiles::types::Delete),
-    LoadLayoutProfile(crate::layout_profiles::types::Load),
-    LayoutProfileOperation(crate::layout_profiles::types::OperationRequest),
-    SetSyncSystemArrangement(crate::layout_profiles::types::SettingRequest),
-    SetDisableHiddenDisplays(crate::layout_profiles::types::SettingRequest),
-    PreviewSystemArrangement(crate::layout_profiles::types::PreviewRequest),
-    CommitArrangement(crate::layout_profiles::types::CommitRequest),
-    ResetArrangement(crate::layout_profiles::types::Mutation),
-    ReplayArrangement(crate::layout_profiles::types::ReplayRequest),
-
-    ConnectionQuality,
-    AudioQuality,
     DeviceCards,
     #[serde(rename_all = "camelCase")]
     InvokeDeviceCardAction {
@@ -2295,15 +1771,7 @@ pub enum Request {
     AckPairingEvent {
         event_id: crate::device_cards::DecimalU64,
     },
-    BlockedDevices,
-    Block {
-        operation_id: String,
-        device: DeviceKey,
-    },
-    Unblock {
-        operation_id: String,
-        device: DeviceKey,
-    },
+
     Notify {
         notification: Notification,
     },
@@ -2311,26 +1779,7 @@ pub enum Request {
     SetUiPreferences {
         settings: PreferencePatch<UiPreferences>,
     },
-    QueryUpdateStatus,
-    Update {
-        command: UpdateCommand,
-    },
-    ReportStatus,
-    SubmitCrashCapsule {
-        generation: u64,
-        // SafeCrash contains fixed frame arrays. Keeping them inline in every
-        // Request makes serde's adjacent-tag visitor duplicate large enum
-        // temporaries and overflow the Windows CLI main stack in debug builds,
-        // even for unrelated calls. Box only this IPC payload: JSON stays the
-        // same and crash producers retain their allocation-free fixed storage.
-        crash: Box<oink_telemetry::SafeCrash>,
-        collected_at: u64,
-    },
-    SetReportConsent {
-        expected_generation: u64,
-        choice: oink_telemetry::Choice,
-        policy_version: u16,
-    },
+
     AudioStatus,
     RefreshAudioDevices,
     RestartSystem,
@@ -2381,46 +1830,12 @@ pub enum Request {
     SaveLayout {
         placements: Vec<Placement>,
     },
-    SetScreenRemoteGain {
-        screen: ScreenKey,
-        gain: f64,
-    },
-    SetScreenGain {
-        screen: ScreenKey,
-        gain: f64,
-    },
+
     SetScreenHidden {
         screen: ScreenKey,
         hidden: bool,
     },
-    PreviewLayoutProjection {
-        gesture: u64,
-        placements: Vec<Placement>,
-        affected: Vec<ScreenKey>,
-        ended: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        arrangement: Option<Box<crate::layout_profiles::types::ArrangementSnapshot>>,
-    },
-    PreviewMoveScreen {
-        screen: ScreenKey,
-        origin: Point,
-    },
-    PreviewMoveDevice {
-        device: DeviceKey,
-        delta: Point,
-    },
-    MoveScreen {
-        screen: ScreenKey,
-        origin: Point,
-    },
-    MoveDevice {
-        device: DeviceKey,
-        delta: Point,
-    },
-    SetScreenSize {
-        screen: ScreenKey,
-        size: Size,
-    },
+
     RecordMouseShortcut {
         token: String,
         active: bool,
@@ -2429,41 +1844,12 @@ pub enum Request {
     SetInputSettings {
         settings: PreferencePatch<InputSettings>,
     },
-    CacheUsage {
-        device: Option<DeviceKey>,
-    },
-    ClearCache {
-        device: Option<DeviceKey>,
-    },
-    ReceivedFilesUsage,
-    SetReceivedFilesCleanup {
-        cleanup: ReceivedFilesCleanup,
-    },
-    OpenReceivedFiles,
-    ClipboardSettings,
-    SetClipboardSettings {
-        settings: PreferencePatch<ClipboardSettings>,
-    },
-    ClipboardActivity,
-    ClipboardTransfer,
-    FetchClipboardFiles,
-    CancelClipboardFiles,
-    FileProviderStatus,
-    OpenFileProviderEnable,
     Status,
     Logs {
         after: Option<u64>,
         limit: u32,
     },
-    ExportDiagnostics {
-        #[serde(default = "default_diagnostics_minutes")]
-        last_minutes: Option<u32>,
-    },
-    DiagnosticsFolder,
-    DiagnosticsStatus,
-    SetDiagnosticsEnabled {
-        enabled: bool,
-    },
+
     Permissions,
     RequestPermission {
         kind: PermissionKind,
@@ -2471,24 +1857,17 @@ pub enum Request {
     OpenPermissionSettings {
         kind: PermissionKind,
     },
-    CompleteOnboarding,
+
     LaunchAtLoginStatus,
     SetLaunchAtLogin {
         enabled: bool,
     },
     OpenLaunchAtLoginSettings,
     ShowWindow,
-    Wallpapers {
-        #[serde(default)]
-        refresh: bool,
-    },
+
     // 链路重做（追加在末尾）
     ReopenOink,
     ResetGroupState,
-    FileProviderPlaceholderPool,
-    SetFileProviderPlaceholderPool {
-        enabled: bool,
-    },
 }
 
 /// 调用结果。序列化时只输出内容本身（无标签），`Unit` 为 `null`。
@@ -2496,10 +1875,6 @@ pub enum Request {
 #[serde(untagged)]
 #[allow(clippy::large_enum_variant)]
 pub enum Reply {
-    AutoUnlockStatus(crate::auto_unlock::Status),
-    LayoutProfile(serde_json::Value),
-    ConnectionQuality(ConnectionQuality),
-    AudioQuality(AudioQuality),
     DeviceCards(crate::device_cards::DeviceCardsView),
     InvokeDeviceCardAction(crate::device_cards::DeviceControlReply),
     PauseAll(crate::device_cards::PauseAllAccepted),
@@ -2511,12 +1886,10 @@ pub enum Reply {
     CancelPairing(pairing::PairReply<pairing::CancelResult>),
     PairingCode(pairing::CodeView),
     SubscribePairingEvents(Vec<pairing::PairingEvent>),
-    BlockedDevices(crate::device_cards::BlockedDevicesSnapshot),
-    Block(crate::device_cards::BlockReply),
+
     Notification(Option<NotificationReceipt>),
     UiPreferences(UiPreferences),
-    ReportStatus(crate::telemetry::ReportStatus),
-    UpdateStatus(UpdateStatus),
+
     Audio(oink_audio::Status),
     MicrophonePlugin(crate::microphone_plugin::MicrophonePluginStatus),
     GameMode(GameModeStatus),
@@ -2527,29 +1900,13 @@ pub enum Reply {
     NetworkInfo(NetworkInfo),
     Layout(Layout),
     InputSettings(InputSettings),
-    CacheUsage(Vec<CacheDevice>),
-    ReceivedFilesUsage(ReceivedFilesUsage),
-    CacheClear(CacheDeviceClear),
-    ClipboardSettings(ClipboardSettings),
-    ClipboardActivity(Vec<ClipActivity>),
-    FileTransfer(Option<FileTransferStatus>),
-    FileProviderStatus(FileProviderStatus),
     Status(StatusView),
     Logs(Vec<LogLine>),
-    Diagnostics(DiagnosticsBundle),
-    DiagnosticsFolder(String),
-    DiagnosticsStatus(DiagnosticRecorderStatus),
-    ReportStatusChanged(crate::telemetry::ReportStatus),
+
     LaunchAtLogin(LaunchAtLoginStatus),
     Permissions(Vec<PermissionItem>),
-    GeometryOpt(Option<LayoutGeometry>),
-    LaunchAtLoginStatus(LaunchAtLoginStatus),
-    Wallpapers(Vec<ScreenWallpaper>),
-    FileProviderPlaceholderPool(FileProviderPlaceholderStatus),
-}
 
-fn default_diagnostics_minutes() -> Option<u32> {
-    Some(30)
+    LaunchAtLoginStatus(LaunchAtLoginStatus),
 }
 
 /// 执行一次请求。
@@ -2557,46 +1914,6 @@ pub fn dispatch<A: AgentApi + ?Sized>(api: &A, req: Request) -> ApiResult<Reply>
     use Request as R;
     let unit = |r: ApiResult<()>| r.map(|()| Reply::Unit);
     match req {
-        R::AutoUnlockStatus => api.auto_unlock_status().map(Reply::AutoUnlockStatus),
-        R::SaveAutoUnlock { password } => unit(api.save_auto_unlock(password)),
-        R::DisableAutoUnlock => unit(api.disable_auto_unlock()),
-        R::LayoutProfiles => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Query)
-            .map(Reply::LayoutProfile),
-        R::CreateLayoutProfile(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Create(v))
-            .map(Reply::LayoutProfile),
-        R::RenameLayoutProfile(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Rename(v))
-            .map(Reply::LayoutProfile),
-        R::DeleteLayoutProfile(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Delete(v))
-            .map(Reply::LayoutProfile),
-        R::LoadLayoutProfile(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Load(v))
-            .map(Reply::LayoutProfile),
-        R::LayoutProfileOperation(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Operation(v))
-            .map(Reply::LayoutProfile),
-        R::SetSyncSystemArrangement(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Setting(v))
-            .map(Reply::LayoutProfile),
-        R::SetDisableHiddenDisplays(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::HiddenDisplaySetting(v))
-            .map(Reply::LayoutProfile),
-        R::PreviewSystemArrangement(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Preview(v))
-            .map(Reply::LayoutProfile),
-        R::ResetArrangement(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Reset(v))
-            .map(Reply::LayoutProfile),
-        R::CommitArrangement(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Commit(v))
-            .map(Reply::LayoutProfile),
-        R::ReplayArrangement(v) => api
-            .layout_profile_command(crate::layout_profiles::types::Command::Replay(v))
-            .map(Reply::LayoutProfile),
-
         R::DeviceCards => api.device_cards().map(Reply::DeviceCards),
         R::InvokeDeviceCardAction { request_id, token } => api
             .invoke_device_card_action(request_id, token)
@@ -2680,9 +1997,7 @@ pub fn dispatch<A: AgentApi + ?Sized>(api: &A, req: Request) -> ApiResult<Reply>
             .subscribe_pairing_events(after_event_id)
             .map(Reply::SubscribePairingEvents),
         R::AckPairingEvent { event_id } => unit(api.ack_pairing_event(event_id)),
-        R::BlockedDevices => api.blocked_devices().map(Reply::BlockedDevices),
-        R::Block { operation_id, device } => api.block(operation_id, device).map(Reply::Block),
-        R::Unblock { operation_id, device } => api.unblock(operation_id, device).map(Reply::Block),
+
         R::Notify { notification } => api.notify(notification).map(Reply::Notification),
         R::UiPreferences => api.ui_preferences().map(Reply::UiPreferences),
         R::SetUiPreferences { settings } => api.set_ui_preferences(settings).map(Reply::UiPreferences),
@@ -2711,67 +2026,20 @@ pub fn dispatch<A: AgentApi + ?Sized>(api: &A, req: Request) -> ApiResult<Reply>
         R::ResetInitialLayout => api.reset_initial_layout().map(Reply::Layout),
         R::Layout => api.layout().map(Reply::Layout),
         R::SaveLayout { placements } => api.save_layout(placements).map(Reply::Layout),
-        R::SetScreenGain { screen, gain } => unit(api.set_screen_gain(screen, gain)),
-        R::SetScreenRemoteGain { screen, gain } => unit(api.set_screen_remote_gain(screen, gain)),
+
         R::SetScreenHidden { screen, hidden } => unit(api.set_screen_hidden(screen, hidden)),
-        R::Wallpapers { refresh } => api.wallpapers(refresh).map(Reply::Wallpapers),
-        R::PreviewLayoutProjection {
-            gesture,
-            placements,
-            affected,
-            ended,
-            arrangement,
-        } => unit(api.preview_layout_projection(gesture, placements, affected, ended, arrangement)),
-        R::PreviewMoveScreen { screen, origin } => api.preview_move_screen(screen, origin).map(Reply::GeometryOpt),
-        R::PreviewMoveDevice { device, delta } => api.preview_move_device(device, delta).map(Reply::GeometryOpt),
-        R::MoveScreen { screen, origin } => api.move_screen(screen, origin).map(Reply::Layout),
-        R::MoveDevice { device, delta } => api.move_device(device, delta).map(Reply::Layout),
-        R::SetScreenSize { screen, size } => api.set_screen_size(screen, size).map(Reply::Layout),
-        R::SubmitCrashCapsule {
-            generation,
-            crash,
-            collected_at,
-        } => unit(api.submit_crash_capsule(generation, *crash, collected_at)),
-        R::ReportStatus => api.report_status().map(Reply::ReportStatus),
-        R::SetReportConsent {
-            expected_generation,
-            choice,
-            policy_version,
-        } => unit(api.set_report_consent(expected_generation, choice, policy_version)),
+
         R::RecordMouseShortcut { token, active } => unit(api.record_mouse_shortcut(token, active)),
         R::InputSettings => api.input_settings().map(Reply::InputSettings),
         R::SetInputSettings { settings } => unit(api.set_input_settings(settings)),
-        R::CacheUsage { device } => api.cache_usage(device).map(Reply::CacheUsage),
-        R::ClearCache { device } => api.clear_cache(device).map(Reply::CacheClear),
-        R::ReceivedFilesUsage => api.received_files_usage().map(Reply::ReceivedFilesUsage),
-        R::SetReceivedFilesCleanup { cleanup } => unit(api.set_received_files_cleanup(cleanup)),
-        R::OpenReceivedFiles => unit(api.open_received_files()),
-        R::ClipboardSettings => api.clipboard_settings().map(Reply::ClipboardSettings),
-        R::SetClipboardSettings { settings } => unit(api.set_clipboard_settings(settings)),
-        R::ClipboardActivity => api.clipboard_activity().map(Reply::ClipboardActivity),
-        R::ClipboardTransfer => api.clipboard_transfer().map(Reply::FileTransfer),
-        R::FetchClipboardFiles => unit(api.fetch_clipboard_files()),
-        R::CancelClipboardFiles => unit(api.cancel_clipboard_files()),
-        R::FileProviderStatus => api.file_provider_status().map(Reply::FileProviderStatus),
-        R::OpenFileProviderEnable => unit(api.open_file_provider_enable()),
-        R::FileProviderPlaceholderPool => api
-            .file_provider_placeholder_pool()
-            .map(Reply::FileProviderPlaceholderPool),
-        R::SetFileProviderPlaceholderPool { enabled } => unit(api.set_file_provider_placeholder_pool(enabled)),
-        R::QueryUpdateStatus => api.update_status().map(Reply::UpdateStatus),
-        R::Update { command } => api.update_command(command).map(Reply::UpdateStatus),
-        R::ConnectionQuality => api.connection_quality().map(Reply::ConnectionQuality),
-        R::AudioQuality => api.audio_quality().map(Reply::AudioQuality),
+
         R::Status => api.status().map(Reply::Status),
         R::Logs { after, limit } => api.logs(after, limit).map(Reply::Logs),
-        R::ExportDiagnostics { last_minutes } => api.export_diagnostics_range(last_minutes).map(Reply::Diagnostics),
-        R::DiagnosticsFolder => api.diagnostics_folder().map(Reply::DiagnosticsFolder),
-        R::DiagnosticsStatus => api.diagnostics_status().map(Reply::DiagnosticsStatus),
-        R::SetDiagnosticsEnabled { enabled } => unit(api.set_diagnostics_enabled(enabled)),
+
         R::Permissions => api.permissions().map(Reply::Permissions),
         R::RequestPermission { kind } => unit(api.request_permission(kind)),
         R::OpenPermissionSettings { kind } => unit(api.open_permission_settings(kind)),
-        R::CompleteOnboarding => unit(api.complete_onboarding()),
+
         R::LaunchAtLoginStatus => api.launch_at_login_status().map(Reply::LaunchAtLoginStatus),
         R::SetLaunchAtLogin { enabled } => api.set_launch_at_login(enabled).map(Reply::LaunchAtLoginStatus),
         R::OpenLaunchAtLoginSettings => unit(api.open_launch_at_login_settings()),
@@ -2915,94 +2183,6 @@ mod tests {
         assert_eq!(json["cursor_hiding_cause_available"], false);
         assert_eq!(json["active"], true);
         assert!(json.get("automatic_detection_available").is_none());
-    }
-    #[test]
-    fn placeholder_pool_status_reports_ready_stock_without_inventing_a_drag() {
-        let status = FileProviderPlaceholderStatus {
-            enabled: true,
-            supported: true,
-            stock: Some(
-                oink_clipboard::provider_preparation::PlaceholderPoolStatus {
-                    enabled: true,
-                    ready_parents: 2,
-                    files_per_parent: 5,
-                    folders_per_parent: 5,
-                    preparing: false,
-                    last_background_failure: None,
-                    cleanup_pending: 0,
-                }
-                .into(),
-            ),
-        };
-        // The CLI prints this untagged IPC reply verbatim. A freshly filled
-        // pool is ready stock, even when it has never served a drag.
-        assert_eq!(
-            serde_json::to_value(Reply::FileProviderPlaceholderPool(status)).unwrap(),
-            serde_json::json!({
-                "enabled": true,
-                "supported": true,
-                "stock": {
-                    "state": "ready",
-                    "ready_parents": 2,
-                    "files_per_parent": 5,
-                    "folders_per_parent": 5,
-                    "preparing": false,
-                    "last_background_failure": null,
-                    "cleanup_pending": 0
-                }
-            })
-        );
-    }
-    #[test]
-    fn placeholder_pool_stock_state_distinguishes_refill_cleanup_and_failure() {
-        use FileProviderPlaceholderState::*;
-        let snapshot = |enabled, ready_parents, preparing, cleanup_pending, last_background_failure| {
-            oink_clipboard::provider_preparation::PlaceholderPoolStatus {
-                enabled,
-                ready_parents,
-                files_per_parent: 7,
-                folders_per_parent: 3,
-                preparing,
-                last_background_failure,
-                cleanup_pending,
-            }
-        };
-        for (enabled, parents, preparing, cleanup, expected) in [
-            (false, 0, false, 0, Disabled),
-            (true, 0, false, 0, Empty),
-            (true, 0, true, 0, Preparing),
-            (true, 1, true, 0, Ready),
-            (true, 2, false, 0, Ready),
-            (false, 0, false, 1, CleanupPending),
-            (true, 1, true, 1, CleanupPending),
-        ] {
-            let stock = FileProviderPlaceholderStock::from(snapshot(enabled, parents, preparing, cleanup, None));
-            assert_eq!(stock.state, expected);
-            assert_eq!((stock.files_per_parent, stock.folders_per_parent), (7, 3));
-            assert_eq!(
-                (stock.ready_parents, stock.preparing, stock.cleanup_pending),
-                (parents, preparing, cleanup)
-            );
-        }
-        let stock = FileProviderPlaceholderStock::from(snapshot(
-            true,
-            0,
-            false,
-            0,
-            Some(oink_clipboard::FileProviderReason::RegistrationFailed),
-        ));
-        assert_eq!(stock.state, Empty);
-        assert_eq!(
-            stock.last_background_failure,
-            Some(oink_clipboard::FileProviderReason::RegistrationFailed)
-        );
-        assert_eq!(
-            serde_json::to_value(Reply::FileProviderPlaceholderPool(
-                FileProviderPlaceholderStatus::default()
-            ))
-            .unwrap(),
-            serde_json::json!({"enabled": false, "supported": false, "stock": null})
-        );
     }
     #[test]
     fn hex_ids_and_addresses() {
@@ -3168,19 +2348,12 @@ mod product_boundary {
         ] {
             assert!(serde_json::from_value::<Request>(value.clone()).is_err(), "{value}");
         }
-        for method in ["overview", "file_provider_placeholder_pool", "restart_system"] {
+        for method in ["overview", "restart_system"] {
             assert!(
                 serde_json::from_value::<Request>(serde_json::json!({"method": method})).is_ok(),
                 "{method}"
             );
         }
-        assert!(
-            serde_json::from_value::<Request>(serde_json::json!({
-                "method": "set_file_provider_placeholder_pool", "params": {"enabled": true}
-            }))
-            .is_ok()
-        );
-        assert!(crate::config::Settings::default().file_provider_placeholder_pool);
     }
 }
 
@@ -3200,8 +2373,6 @@ fn test_input_settings() -> InputSettings {
         take_foreground_on_leave: false,
         quicker_compat: false,
         forward_wheel_by_lines: true,
-        sync_unlock_others: false,
-        emergency_hold_ms: 5000,
         device_gain: 1.,
         scroll: ScrollSettings { speed: 1. },
         pointer: PointerSettings {
@@ -3213,8 +2384,6 @@ fn test_input_settings() -> InputSettings {
         gestures_enabled: true,
         return_pointer_on_display_sleep: true,
         wake_displays_on_input: true,
-        cursor_trail: true,
-        cursor_trail_duration_ms: 270,
         gap_travel: false,
     }
 }
@@ -3238,23 +2407,6 @@ mod input_validation_tests {
                 serde_json::to_value(settings).unwrap()["take_foreground_on_leave"],
                 enabled
             );
-        }
-    }
-    #[test]
-    fn trail_duration_bounds_are_checked_without_an_api_mock() {
-        let mut value = serde_json::to_value(test_input_settings()).unwrap();
-        for ms in [100, 270, 60_000] {
-            value["cursor_trail_duration_ms"] = serde_json::json!(ms);
-            assert_eq!(
-                serde_json::from_value::<InputSettings>(value.clone())
-                    .unwrap()
-                    .cursor_trail_duration_ms,
-                ms
-            );
-        }
-        for ms in [0, 99, 60_001] {
-            value["cursor_trail_duration_ms"] = serde_json::json!(ms);
-            assert!(serde_json::from_value::<InputSettings>(value.clone()).is_err());
         }
     }
 }

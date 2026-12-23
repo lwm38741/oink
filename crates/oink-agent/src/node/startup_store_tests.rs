@@ -8,10 +8,9 @@ fn options(data_dir: &std::path::Path) -> NodeOptions {
         input: Arc::new(FakeInput::new()),
         displays: Vec::new(),
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: false,
-        cursor_trail: false,
+        native_surfaces: false,
     }
 }
 

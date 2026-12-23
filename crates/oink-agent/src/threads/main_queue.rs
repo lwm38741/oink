@@ -40,6 +40,7 @@ impl MainSender {
         Ok(())
     }
     /// Signal records already placed in a separate fixed-capacity trace queue.
+    #[cfg(test)]
     pub(crate) fn notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
         let wake = Arc::downgrade(&self.wake);
         Arc::new(move || {

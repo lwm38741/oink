@@ -10,15 +10,11 @@ repository.workspace = true
 
 [dependencies]
 zeroize = "1.8"
-oink-update = { path = "../oink-update" }
 oink-foundation.workspace = true
-oink-telemetry.workspace = true
-oink-crash.workspace = true
 oink-input.workspace = true
 oink-locator.workspace = true
 oink-display.workspace = true
 oink-routing.workspace = true
-oink-clipboard.workspace = true
 oink-network.workspace = true
 oink-protocol.workspace = true
 oink-audio.workspace = true
@@ -28,13 +24,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 fs2 = "0.4"
 blake3 = "1.8"
-sha2 = "0.10"
 crossbeam-queue = "0.3"
 arc-swap = "1.7"
 tempfile = "3"
-flate2 = "1.1"
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "local-offset"] }
-zip = { version = "9.0", default-features = false, features = ["deflate"] }
 serde.workspace = true
 serde_path_to_error = "0.1"
 # float_roundtrip：布局以 JSON 同步、保存，浮点数必须逐位往返，否则同一个
@@ -45,17 +38,12 @@ tokio.workspace = true
 base64 = "0.22"
 clap = { version = "4.5", features = ["derive"] }
 getrandom = "0.3"
-image = { version = "0.25", default-features = false, features = ["png"] }
-unicode-casefold = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 socket2 = "0.6"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Online updates: signed v2 catalogs and DMGs over HTTPS.
-oink-update = { path = "../oink-update", features = ["http"] }
-notify = "8"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAppearance", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSCell", "NSView", "NSWindow", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSImageView", "NSPanel", "NSScreen", "NSColor", "NSTextField", "NSFont", "NSText"] }
@@ -96,13 +84,13 @@ windows = { version = "0.62", features = [
 workspace = true
 
 [dev-dependencies]
+sha2 = "0.10"
 oink-foundation = { workspace = true, features = ["test-storage-retries"] }
 oink-audio = { workspace = true, features = ["test-support"] }
 oink-network = { workspace = true, features = ["test-support"] }
 resvg = { version = "0.45.1", default-features = false }
 oink-test-support = { path = "../../tests/support" }
 tokio = { workspace = true, features = ["test-util"] }
-ed25519-dalek = "2.2"
 
 # 例子 aim_selftest：主线程跑 AppKit 的事件循环（叠加层窗口要收到鼠标事件）
 [target.'cfg(target_os = "macos")'.dev-dependencies]

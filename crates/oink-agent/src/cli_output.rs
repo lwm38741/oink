@@ -94,38 +94,14 @@ mod tests {
     }
 
     #[test]
-    fn serialized_output_pipe_error_does_not_enter_fatal_capture() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("capsule");
-        let capture = oink_crash::capsule::Capture::install();
-        capture
-            .arm(
-                &path,
-                1,
-                oink_telemetry::Component::Agent,
-                oink_telemetry::BuildContext {
-                    app_version: oink_telemetry::AppVersion {
-                        major: 0,
-                        minor: 1,
-                        patch: 0,
-                        build: 1,
-                    },
-                    os_version_class: oink_telemetry::OsVersionClass::Unknown,
-                },
-            )
-            .unwrap();
+    fn serialized_output_handles_closed_pipe() {
         let (reader, mut writer) = io::pipe().unwrap();
         drop(reader);
-        let result = oink_crash::capsule::fatal_boundary(|| {
-            with_writer(&mut writer, |out| {
-                serde_json::to_writer(out, &serde_json::json!({"event": "ready"}))?;
-                Ok(())
-            })
+        let result = with_writer(&mut writer, |out| {
+            serde_json::to_writer(out, &serde_json::json!({"event": "ready"}))?;
+            Ok(())
         });
         assert!(result.unwrap_err().is::<ClosedPipe>());
-        assert!(std::fs::read(&path).unwrap().iter().all(|byte| *byte == 0));
-        capture.disarm();
-        assert!(!path.exists());
     }
 
     #[cfg(windows)]

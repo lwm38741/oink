@@ -37,13 +37,13 @@ it.each(['legacy', 'app action', 'startup'] as const)('preserves, translates and
   // Native IPC rejects with a serialized object, not an ApiFailure instance.
   vi.spyOn(transport,'call').mockRejectedValue(error);
   vi.spyOn(transport,'onEvent').mockResolvedValue(() => {});
-  vi.spyOn(shell,'bootInfo').mockResolvedValue({backend:'none',platform:'windows',version:'0.3.2',build:null,open_update_failure:false});
+  vi.spyOn(shell,'bootInfo').mockResolvedValue({backend:'none',platform:'windows',version:'0.3.2',build:null});
   const store = createAgentStore();
   for (const language of ['zh-Hans','en']) {
     setLanguage(language);
     notify.mockClear();
     if (path === 'legacy') store.fail(failure.problem.code,failure.detail);
-    else if (path === 'app action') await api.completeOnboarding().catch(reportBackendFailure);
+    else if (path === 'app action') await api.leaveGroup().catch(reportBackendFailure);
     else await start();
     expect(notify).toHaveBeenCalled();
     const options=notify.mock.calls.at(-1)![0]!;
@@ -64,7 +64,7 @@ it.each(['legacy', 'app action', 'startup'] as const)('preserves, translates and
 it.each(['unsupported', 'permission_denied', 'backend_failed', 'volume_unsupported', 'outcome_unknown'] as const)('keeps the existing app failure behavior for %s', async code => {
   const notify = vi.spyOn(toast, 'danger').mockReturnValue('notice');
   vi.spyOn(transport,'call').mockRejectedValue({code:'internal',message:'must not appear in a toast',problem:{code,unknownCode:null,nativeCode:null,retryAfterMs:null}});
-  await api.completeOnboarding().catch(reportBackendFailure);
+  await api.leaveGroup().catch(reportBackendFailure);
   expect(notify).not.toHaveBeenCalled();
   expect(notices()).toEqual(code==='volume_unsupported'||code==='outcome_unknown'?[]:[code]);
 });
@@ -95,17 +95,6 @@ it('still reports a current snapshot failure to its caller', async () => {
   await expect(store.query('permissions', () => Promise.reject(failure))).rejects.toBe(failure);
 });
 
-it('preserves a wallpaper error without inventing a backend outage', async () => {
-  const notify = vi.spyOn(toast, 'danger').mockReturnValue('notice');
-  vi.spyOn(api, 'wallpapers').mockRejectedValue(new ApiFailure({code:'unsupported',problem:{code:'unsupported',unknownCode:null,nativeCode:null,retryAfterMs:null}}));
-  const store = createAgentStore();
-  store.receive({type:'wallpapers'});
-  // Drain the query and its rejection handler, without a timer or real backend.
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
-  expect(notices()).toEqual([]);
-  expect(notify).toHaveBeenCalledWith(expect.objectContaining({title:problemText('unsupported')}));
-});
-
 it('does not discard a command failure just because a newer snapshot arrived', async () => {
   const store = createAgentStore();
   let reject!: (error:unknown) => void;
@@ -115,26 +104,7 @@ it('does not discard a command failure just because a newer snapshot arrived', a
   await expect(pending).rejects.toBe(failure);
 });
 
-it.each([
-  {type:'dnd_export_failed',data:'failed'},
-  {type:'dnd_export_failed',data:'timeout'},
-  {type:'dnd_preparation_failed',data:'prepared metadata or identity changed'},
-] as const)('shows no notice for a drag failure: $type $data', event => {
-  const notify = vi.spyOn(toast, 'danger').mockReturnValue('notice');
-  const store = createAgentStore();
-  store.receive(event);
-  expect(notices()).toEqual([]);
-  expect(notify).not.toHaveBeenCalled();
-});
-
-it('explains the update admission gate independently of identity verification', () => {
-  expect(backendFailureDetail('UIAccess backend launch failed: oink_update_in_progress')).not.toContain('oink_update_in_progress');
-  expect(backendFailureDetail('UIAccess backend launch failed: oink_update_in_progress')).toContain('Oink');
-});
-
-it('explains untrusted maintenance storage as installer repair rather than a running update', () => {
-  const detail = backendFailureDetail('UIAccess backend launch failed: oink_update_storage_unsafe');
-  expect(detail).not.toContain('oink_update_storage_unsafe');
-  expect(detail).toContain('Oink');
-  expect(detail).not.toBe(backendFailureDetail('oink_update_in_progress'));
+it('formats backend exit codes once without rewriting unrelated failures',()=>{
+  expect(backendFailureDetail('backend_exited:255')).toContain('255 / 0x000000FF');
+  expect(backendFailureDetail('unknown failure')).toBe('unknown failure');
 });

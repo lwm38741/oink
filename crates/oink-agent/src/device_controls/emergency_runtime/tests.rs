@@ -16,10 +16,9 @@ fn emergency_cleanup_keeps_pause_settling_until_resume_is_available() {
                 input: Arc::new(oink_test_support::input::FakeInput::new()),
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             })
             .await
             .unwrap();
@@ -107,10 +106,9 @@ fn input_backlog_publishes_existing_local_pause_facts_cards_and_resume() {
                 input: fake.clone(),
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             })
             .await
             .unwrap();
@@ -271,10 +269,9 @@ fn ordinary_pause_durably_clears_both_disables_and_resume_keeps_enabled() {
                 input: fake.clone(),
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             })
             .await
             .unwrap();

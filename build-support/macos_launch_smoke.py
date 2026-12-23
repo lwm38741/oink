@@ -1,5 +1,7 @@
 """Launch the actual macOS backend with private state and disabled desktop I/O."""
 import argparse
+import signal
+import atexit
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +20,26 @@ def launch_smoke(backend, seconds=10, environment=None):
         env.pop('OINK_IPC_PORT', None)
         with tempfile.TemporaryFile(mode='w+b') as log:
             process = subprocess.Popen([str(backend), '--launch-smoke'], env=env,
-                                       stdout=log, stderr=subprocess.STDOUT)
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            cleaned = False
+
+            def cleanup():
+                nonlocal cleaned
+                if cleaned:
+                    return
+                cleaned = True
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+
+            def stop(signum, frame):
+                cleanup()
+                raise SystemExit(128 + signum)
+
+            atexit.register(cleanup)
+            handlers = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
             error = None
             try:
                 try:
@@ -35,9 +56,12 @@ def launch_smoke(backend, seconds=10, environment=None):
                         if code != 0 and error is None:
                             error = f'backend launch smoke shutdown failed (exit {code})'
                     except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+                        cleanup()
                         error = error or 'backend launch smoke did not stop after SIGTERM'
+                cleanup()
+                atexit.unregister(cleanup)
+                for sig, previous in handlers.items():
+                    signal.signal(sig, previous)
                 log.seek(0)
                 output = log.read().decode('utf-8', errors='replace')
                 print(output, end='', flush=True)

@@ -68,10 +68,9 @@ fn idle_fake_service_child() {
             input: std::sync::Arc::new(oink_test_support::input::FakeInput::new()),
             displays: vec![],
             display_backend: None,
-            clipboard: Some(std::sync::Arc::new(oink_test_support::clipboard::FakeClipboard::new())),
             mode_switch_in_callback: true,
             capture_reports_key_repeat: false,
-            cursor_trail: false,
+            native_surfaces: false,
         },
         true,
     )

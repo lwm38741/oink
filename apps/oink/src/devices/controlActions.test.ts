@@ -25,7 +25,7 @@ function owner() {
 }
 it.each<ControlAction>([
   mouse('local'),{kind:'card',resource:'keyboard',desired:'disabled'},
-  {kind:'card',resource:'clipboard',desired:'local'},{kind:'card',resource:'game',desired:'on'},
+  {kind:'card',resource:'game',desired:'on'},
   {kind:'card',resource:'screen',desired:'locked'},{kind:'card',resource:'pause',desired:true},
   {kind:'speaker',mode:'exit'},{kind:'microphone',mode:'source'},volume(90),
   {kind:'microphoneVolume',volume:110,muted:true},

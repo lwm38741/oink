@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiFailure } from '../api/client';
+import { ApiFailure } from '../api/client';
 import { agent, useAgent } from '../api/store';
 import { pairingApi, pairingCursor, savePairingCursor } from '../api/pairing';
 import type { PairView, PairingEvent } from '../api/pairing';
@@ -16,13 +16,7 @@ export interface PairSession {
   sourceCount:number|null; targetCount:number|null;
 }
 export interface PairDialogState {open:boolean;mode:'manual'|'pair';session:PairSession|null;key:number}
-const stableDevice = (p:Peer) => p.device;
 const errorText = (error:unknown) => error instanceof PairFailure ? pairProblemText(error.problem) : error instanceof ApiFailure ? problemText(error.problem.code) : error instanceof Error ? error.message : problemText('unavailable');
-async function editBlock(device:string,blocked:boolean) {
-  const result=await (blocked?api.block:api.unblock)(device);
-  if(!('snapshot' in result))throw new Error(({0:tr('设备身份无效'),1:tr('无法保存屏蔽名单'),2:tr('屏蔽名单已达上限'),3:problemText('unavailable')})[result.code]??tr('无法更新屏蔽名单'));
-  agent.receive({type:'blocked_devices',data:{snapshot:result.snapshot}});
-}
 export function usePairing(activeWindow = true) {
   const state=useAgent();
   const localDevice=state.overview?.this_device.id;
@@ -87,11 +81,10 @@ export function usePairing(activeWindow = true) {
       void pairingApi.ack(id).then(()=>agent.consumePairingEvent(id)).catch(()=>agent.fail('unavailable'));
     }
   },[state.pairingEvents,activeWindow,localDevice]);
-  const blocked:Peer[]=state.blocked?.entries.map(b=>({compatible:null,id:b.device,device:b.device,deviceId:fingerprint(b.device),name:b.name??fingerprint(b.device),os:b.os==='macos'?'mac':b.os==='windows'?'win':b.os==='linux'?'linux':'other',ip:'',port:DEFAULT_PORT}))??[];
   const members=new Set(state.cards?.cards.map(card=>card.device));
   const nearby:Peer[]=state.nearby?.rows.filter(peer=>!members.has(peer.device)).map(p=>({compatible:p.compatible,problem:p.problem?pairProblemText(p.problem):p.compatible?undefined:tr('协议版本不兼容'),id:p.device,device:p.device,name:p.name,os:p.os==='macos'?'mac':p.os==='windows'?'win':p.os==='linux'?'linux':'other',deviceId:fingerprint(p.device),ip:addressText(p.selected),port:p.selected.port}))??[];
   const requests:IncomingRequest[]=state.pairings?.requests.map(p=>({...presentPeer(p.peer),id:p.id,sourceCount:p.source_count??null,targetCount:p.target_count,revision:p.revision}))??[];
-  // Returning from onboarding hides the code entry without rejecting the request.
+  // Closing the dialog hides the code entry without rejecting the request.
   // The live accepted session remains resumable from the regular sidebar.
   for (const session of state.pairings?.sessions ?? []) {
     if (session.direction === 'incoming' && session.phase === 2 && session.peer.verified && !requests.some(r => r.id === session.id))
@@ -121,8 +114,6 @@ export function usePairing(activeWindow = true) {
     },
     accept:(req:IncomingRequest)=>{dismissed.current.delete(req.id);void run(async()=>{openPair(req.id,req,'request',req);if(!agent.get().pairings?.sessions.some(s=>s.id===req.id&&s.phase===2))await pairingApi.accept(req.id,req.revision);await agent.query('pairings',pairingApi.pairings);}).catch(error=>setTerminal({id:req.id,status:'failed',reason:errorText(error)}));},
     reject:async(req:IncomingRequest)=>{try{await run(async()=>{if(agent.get().pairings?.sessions.some(s=>s.id===req.id&&s.phase===2))await pairingApi.cancel(req.id,req.revision);else await pairingApi.decline(req.id,req.revision);});}catch(error){toast({title:tr('无法拒绝请求'),description:errorText(error)});}},
-    block:async(p:Peer)=>{await run(()=>editBlock(stableDevice(p),true));toast({title:tr('已屏蔽 {0}', p.name),description:tr('它的配对请求会被自动拒绝，也不会出现在附近设备中'),action:{label:tr('撤销'),onClick:()=>{void run(()=>editBlock(stableDevice(p),false)).catch(()=>agent.fail('persistence_failed'));}}});},
-    unblock:async(p:Peer)=>{await run(()=>editBlock(stableDevice(p),false));},
     search:async(ip:string,port:number)=>presentPeer((await manual.current.search(ip,port)).peer),
     pairFound:async(p:Peer)=>{let found;try{found=manual.current.get(p.device);}catch(error){toast({title:tr('无法开始配对'),description:errorText(error)});throw error;}await start(p,{type:'prepared_query',query_id:found.query_id,generation:found.generation},'manual');},
     setInput,
@@ -154,6 +145,6 @@ export function usePairing(activeWindow = true) {
     const status:PairStatus=terminal?.id===session.pairId?terminal.status:view?.phase===7?'success':view&&view.phase>=8?'failed':!view||view.phase===0||!verified?'connecting':view.phase>=3||view.feedback==='correct'?'verifying':view.feedback==='wrong'?'wrong':view.phase===1&&!codes[view.id]?'connecting':'input';
     session={...session,peer:verified?presentPeer(verified):session.peer,dir:view?.direction==='incoming'?'in':session.dir,code:codes[session.pairId]??'',input,status:submitting&&status!=='success'&&status!=='failed'?'verifying':status,wrongs:view?3-view.attempts_left:0,reason:terminal?.id===session.pairId?terminal.reason:view?.terminal?pairProblemText(view.terminal):undefined};
   }
-  return {requests,nearby,blocked,dialog:{...dialog,session},actions,defaultPort:DEFAULT_PORT};
+  return {requests,nearby,dialog:{...dialog,session},actions,defaultPort:DEFAULT_PORT};
 }
 export type Pairing=ReturnType<typeof usePairing>;

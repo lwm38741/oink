@@ -10,7 +10,6 @@ impl Router {
             && self.capture_available
             && !self.mouse_local()
             && !self.keyboard_local()
-            && !self.dnd_pointer_active()
     }
 }
 
@@ -35,7 +34,7 @@ mod tests {
         r
     }
     #[test]
-    fn setting_modes_native_drag_keep_the_source_application() {
+    fn independent_input_modes_preserve_the_source_application() {
         let mut r = router();
         r.cfg.settings.take_foreground_on_leave = true;
         r.become_source(1, PEER);
@@ -52,15 +51,6 @@ mod tests {
         r.cfg.settings.take_foreground_on_leave = false;
         assert!(!r.source_foreground_capture());
         r.cfg.settings.take_foreground_on_leave = true;
-        r.dnd.state = dnd::State::Hosting {
-            id: oink_foundation::content::ClipId { origin: ME, seq: 1 },
-            input: ME,
-            items: vec![],
-            push: None,
-            begin_failed: false,
-        };
-        assert!(!r.source_foreground_capture());
-        r.dnd.state = dnd::State::Idle;
         assert!(r.source_foreground_capture());
     }
     #[test]

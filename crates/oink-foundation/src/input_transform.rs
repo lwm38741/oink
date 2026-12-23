@@ -49,6 +49,52 @@ pub struct KeyboardMapping {
     pub saved_custom: Option<SavedCustomKeymap>,
 }
 impl KeyboardMapping {
+    /// Materialize the five Mac controls as ordinary v0.3.7 HID pairs. The
+    /// Windows receiver applies these exactly once, including both Command keys.
+    fn upgrade_mac_windows(&mut self) -> bool {
+        use KeyCode as K;
+        if matches!(self.preset, KeyPreset::MacFeel | KeyPreset::WinFeel) {
+            self.preset = KeyPreset::Custom;
+            self.table = [
+                (K::LEFT_GUI, K::LEFT_CTRL),
+                (K::RIGHT_GUI, K::RIGHT_CTRL),
+                (K::LEFT_ALT, K::LEFT_GUI),
+                (K::RIGHT_ALT, K::RIGHT_GUI),
+                (K::LEFT_CTRL, K::LEFT_ALT),
+                (K::RIGHT_CTRL, K::RIGHT_ALT),
+                (K::keyboard(0x2a), K::keyboard(0x2a)),
+                (K::keyboard(0x4c), K::keyboard(0x4c)),
+            ]
+            .map(|(from, to)| KeyMapping { from, to })
+            .to_vec();
+            return true;
+        }
+        if self.preset != KeyPreset::Custom {
+            return false;
+        }
+        // The old editor wrote only left sources for Custom. Prefer explicit
+        // right entries and preserve arbitrary destinations and disabled keys.
+        let before = self.table.len();
+        for left in [K::LEFT_GUI, K::LEFT_ALT, K::LEFT_CTRL, K::LEFT_SHIFT] {
+            let right = K::keyboard(left.usage() + 4);
+            if self.table.len() >= 256 || self.table.iter().any(|m| m.from == right) {
+                continue;
+            }
+            let Some(&KeyMapping { to, .. }) = self.table.iter().find(|m| m.from == left) else {
+                continue;
+            };
+            let to = if to.is_modifier() && to.usage() <= 0xe3 {
+                K::keyboard(to.usage() + 4)
+            } else {
+                to
+            };
+            if to != right {
+                self.table.push(KeyMapping { from: right, to });
+            }
+        }
+        self.table.len() != before
+    }
+
     pub fn preset(preset: KeyPreset, source_os: &str, target_os: &str) -> Self {
         use KeyCode as K;
         let pairs: &[(KeyCode, KeyCode)] = match (preset, source_os, target_os) {
@@ -155,7 +201,28 @@ pub struct InputTransform {
     pub windows: TargetTransform,
     pub overrides: Vec<TargetOverride>,
 }
+/// Routing only reads the selected table. The saved custom editor table can be
+/// large and must not be cloned for each keyboard, repeat or scroll event.
+#[derive(Clone, Copy, Debug)]
+pub struct ResolvedTransform<'a> {
+    pub reverse_wheel: bool,
+    pub keyboard: &'a KeyboardMapping,
+}
 impl InputTransform {
+    /// Local defaults are published explicitly. Keep the old wire fallback
+    /// below for peers that have not yet announced their settings.
+    pub fn local_initial(source_os: &str) -> Self {
+        let mut value = Self::initial(source_os);
+        if source_os == "macos" {
+            value.upgrade_mac_windows();
+        }
+        value
+    }
+    pub fn upgrade_mac_windows(&mut self) -> bool {
+        // Device-specific overrides do not carry an OS. They remain authoritative.
+        self.windows.keyboard.upgrade_mac_windows()
+    }
+
     pub fn initial(source_os: &str) -> Self {
         let mut value = Self::default();
         if source_os == "macos" {
@@ -167,20 +234,24 @@ impl InputTransform {
         value
     }
     pub fn resolve(&self, target: DeviceId, target_os: &str) -> TargetTransform {
-        let mut value = match target_os {
-            "macos" => self.macos.clone(),
-            "windows" => self.windows.clone(),
-            _ => TargetTransform::default(),
-        };
-        if let Some(o) = self.overrides.iter().find(|o| o.target == target) {
-            if let Some(wheel) = o.reverse_wheel {
-                value.reverse_wheel = wheel;
-            }
-            if let Some(keyboard) = &o.keyboard {
-                value.keyboard = keyboard.clone();
-            }
+        let value = self.resolve_ref(target, target_os);
+        TargetTransform {
+            reverse_wheel: value.reverse_wheel,
+            keyboard: value.keyboard.clone(),
         }
-        value
+    }
+    pub fn resolve_ref(&self, target: DeviceId, target_os: &str) -> ResolvedTransform<'_> {
+        static EMPTY: std::sync::LazyLock<TargetTransform> = std::sync::LazyLock::new(TargetTransform::default);
+        let base = match target_os {
+            "macos" => &self.macos,
+            "windows" => &self.windows,
+            _ => &*EMPTY,
+        };
+        let device = self.overrides.iter().find(|o| o.target == target);
+        ResolvedTransform {
+            reverse_wheel: device.and_then(|o| o.reverse_wheel).unwrap_or(base.reverse_wheel),
+            keyboard: device.and_then(|o| o.keyboard.as_ref()).unwrap_or(&base.keyboard),
+        }
     }
     pub fn validate(&self) -> Result<(), String> {
         self.macos.keyboard.validate()?;
@@ -245,6 +316,73 @@ pub fn mac_local_mapping_hint(mapping: KeyMapping) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_mac_defaults_and_legacy_presets_publish_both_sides_as_custom() {
+        use KeyCode as K;
+        let fresh = InputTransform::local_initial("macos");
+        assert_eq!(fresh.macos, TargetTransform::default());
+        assert_eq!(
+            InputTransform::local_initial("windows"),
+            InputTransform::initial("windows")
+        );
+        assert_eq!(fresh.windows.keyboard.preset, KeyPreset::Custom);
+        assert_eq!(fresh.windows.keyboard.table.len(), 8);
+        for (from, to) in [
+            (K::LEFT_GUI, K::LEFT_CTRL),
+            (K::RIGHT_GUI, K::RIGHT_CTRL),
+            (K::LEFT_CTRL, K::LEFT_ALT),
+            (K::RIGHT_CTRL, K::RIGHT_ALT),
+            (K::LEFT_ALT, K::LEFT_GUI),
+            (K::RIGHT_ALT, K::RIGHT_GUI),
+            (K::keyboard(0x2a), K::keyboard(0x2a)),
+            (K::keyboard(0x4c), K::keyboard(0x4c)),
+        ] {
+            assert_eq!(fresh.windows.keyboard.map(from), to);
+        }
+        fresh.validate().unwrap();
+        for preset in [KeyPreset::WinFeel, KeyPreset::MacFeel] {
+            let mut old = InputTransform::initial("macos");
+            old.windows.keyboard = KeyboardMapping::preset(preset, "macos", "windows");
+            old.windows.keyboard.saved_custom = Some(SavedCustomKeymap::default());
+            assert!(old.upgrade_mac_windows());
+            assert_eq!(old.windows.keyboard.table, fresh.windows.keyboard.table);
+            assert_eq!(old.windows.keyboard.saved_custom, Some(SavedCustomKeymap::default()));
+            assert!(!old.upgrade_mac_windows());
+        }
+    }
+
+    #[test]
+    fn legacy_custom_repairs_only_missing_right_keys_and_keeps_overrides() {
+        use KeyCode as K;
+        let mut old = InputTransform::default();
+        let mut keyboard = KeyboardMapping::preset(KeyPreset::Custom, "macos", "windows");
+        keyboard.table = [
+            (K::LEFT_GUI, K::LEFT_CTRL),
+            (K::LEFT_CTRL, K::LEFT_GUI),
+            (K::RIGHT_CTRL, K::RIGHT_ALT),
+            (K::LEFT_ALT, K::NONE),
+            (K::keyboard(0x2a), K::keyboard(0x4c)),
+        ]
+        .map(|(from, to)| KeyMapping { from, to })
+        .to_vec();
+        old.windows.keyboard = keyboard.clone();
+        let id = DeviceId([8; 32]);
+        old.overrides.push(TargetOverride {
+            target: id,
+            keyboard: Some(keyboard.clone()),
+            reverse_wheel: Some(true),
+        });
+        assert!(old.upgrade_mac_windows());
+        assert_eq!(old.windows.keyboard.map(K::RIGHT_GUI), K::RIGHT_CTRL);
+        assert_eq!(old.windows.keyboard.map(K::RIGHT_CTRL), K::RIGHT_ALT);
+        assert_eq!(old.windows.keyboard.map(K::RIGHT_ALT), K::NONE);
+        assert_eq!(old.windows.keyboard.map(K::keyboard(0x2a)), K::keyboard(0x4c));
+        assert_eq!(old.resolve_ref(id, "windows").keyboard, &keyboard);
+        assert!(old.resolve_ref(id, "windows").reverse_wheel);
+        assert!(!old.upgrade_mac_windows());
+        old.validate().unwrap();
+    }
+
     #[test]
     fn saved_custom_is_persisted_editor_memory_not_an_active_mapping() {
         let mut keyboard = KeyboardMapping::preset(KeyPreset::MacFeel, "macos", "windows");

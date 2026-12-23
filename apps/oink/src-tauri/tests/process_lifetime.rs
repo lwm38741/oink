@@ -24,7 +24,7 @@ fn start(dir: &Path, port: u16) -> Svc {
     input.set_cursor(Point::new(800.0, 500.0));
     let node = rt
         // The fixture owns private IPC/data and fake input. It must not attach
-        // to the installed update/input service when run in a desktop session.
+        // to the installed input service when run in a desktop session.
         .block_on(Node::start_with_fake_platform(NodeOptions {
             net: oink_test_support::network_config(dir.to_owned(), "svc", port),
             input: Arc::new(input),
@@ -41,10 +41,9 @@ fn start(dir: &Path, port: u16) -> Svc {
                 is_virtual: false,
             }],
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: false,
+            native_surfaces: false,
         }))
         .unwrap();
     let server = rt.block_on(Server::start(node.clone())).unwrap();
@@ -281,7 +280,7 @@ fn process_fixture() {
             std::fs::write(dir.join("ui-ready"), []).unwrap();
             requested.recv_timeout(Duration::from_secs(10)).unwrap();
         }
-        "backend" | "update-backend" | "native-backend" => {
+        "backend" | "native-backend" => {
             if std::env::var("OINK_TEST_LIFETIME_ROLE").unwrap() == "native-backend" {
                 oink_agent::logs::init_service();
             }
@@ -293,14 +292,6 @@ fn process_fixture() {
             )
             .unwrap();
             std::fs::write(dir.join("backend-ready"), []).unwrap();
-            if std::env::var("OINK_TEST_LIFETIME_ROLE").unwrap() == "update-backend" {
-                let node = service.node.clone();
-                let path = dir.clone();
-                std::thread::spawn(move || {
-                    wait_marker(&path, "emit-update");
-                    node.emit(oink_agent::api::ApiEvent::ExitForUpdate);
-                });
-            }
             if std::env::var("OINK_TEST_LIFETIME_ROLE").unwrap() == "native-backend" {
                 let node = service.node.clone();
                 let path = dir.clone();
@@ -325,14 +316,7 @@ fn process_fixture() {
         }
         "ui" => {
             let _lock = oink_agent::instance::acquire_ui(&dir).unwrap();
-            use oink_agent::api::{AgentApi, ApiEvent};
             let remote = RemoteApi::new(&dir);
-            let cancelled = remote.clone();
-            remote.subscribe(Arc::new(move |event| {
-                if matches!(event, ApiEvent::ExitForUpdate) {
-                    cancelled.stop_following();
-                }
-            }));
             oink_ui::service::follow(
                 &remote,
                 |_| {
@@ -449,22 +433,6 @@ fn reopen_waits_for_both_process_roles_in_either_exit_order() {
         reopen.exited();
         assert!(dir.path().join("pair-released").exists());
     }
-}
-
-#[test]
-fn update_event_exits_only_the_private_ui_child() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut backend = TestProcess::spawn(dir.path(), "update-backend");
-    wait_marker(dir.path(), "backend-ready");
-    let mut ui = TestProcess::spawn(dir.path(), "ui");
-    wait_marker(dir.path(), "ui-ready");
-    std::fs::write(dir.path().join("emit-update"), []).unwrap();
-    ui.exited();
-    assert!(backend.0.try_wait().unwrap().is_none());
-    let remote = RemoteApi::new(dir.path());
-    assert!(remote.hello().is_ok());
-    remote.request_stop().unwrap();
-    backend.exited();
 }
 
 #[test]

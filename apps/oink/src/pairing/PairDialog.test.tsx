@@ -31,15 +31,15 @@ describe('pairing trust note', () => {
 });
 
 
-it('opens the manual-IP result context menu and blocks that peer', async () => {
+it('opens the manual-IP result context menu and pairs that peer', async () => {
   const peer = { id: 'peer', device: 'peer', name: 'Peer', compatible: true, os: 'mac', ip: '192.0.2.1', port: 47470, deviceId: 'AAAA-BBBB-CCCC' };
-  const block = vi.fn().mockResolvedValue(undefined);
-  const pairing = { defaultPort: 47470, actions: { search: vi.fn().mockResolvedValue(peer), pairFound: vi.fn(), block } } as unknown as Pairing;
+  const pairFound = vi.fn().mockResolvedValue(undefined);
+  const pairing = { defaultPort: 47470, actions: { search: vi.fn().mockResolvedValue(peer), pairFound } } as unknown as Pairing;
   render(<OinkProvider defaultMotion="reduced"><ManualSearch pairing={pairing}/></OinkProvider>);
   fireEvent.change(screen.getByRole('textbox', { name: 'IP address' }), { target: { value: '192.0.2.1' } });
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
   const result = await screen.findByText('Peer');
   fireEvent.contextMenu(result);
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Block' }));
-  expect(block).toHaveBeenCalledExactlyOnceWith(peer);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Pair' }));
+  expect(pairFound).toHaveBeenCalledExactlyOnceWith(peer);
 });

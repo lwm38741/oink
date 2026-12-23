@@ -1,7 +1,7 @@
 //! Bounded ordinary-thread admission. State updates share one reserved queue marker;
 //! replacing a pending value never queues another marker. Only command consumption
 //! resolves that marker: capture callbacks and stream reads do no extra work.
-use super::{InputCommand, drag::Queued};
+use super::InputCommand;
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use std::sync::{
@@ -18,9 +18,9 @@ type StateKey = (u8, Option<oink_foundation::DeviceId>);
 fn state_key(command: &InputCommand) -> Option<StateKey> {
     use InputCommand::*;
     let kind = match command {
-        DndPrepared(_) | RecordMouseShortcut { .. } => return None,
+        RecordMouseShortcut { .. } => return None,
         #[cfg(debug_assertions)]
-        DndWatchdogSnapshotForTest(_) => return None,
+        FlushForTest(_) => return None,
         Paused(_) => 0,
         Controllable(_) => 2,
         InjectionAvailable(_) => 23,
@@ -37,7 +37,6 @@ fn state_key(command: &InputCommand) -> Option<StateKey> {
         VolumeExit(..) => 11,
         Hotkeys(_) => 12,
         EventFrequency(_) => 13,
-        DndAvailable(_) => 14,
         // Shutdown must remain deliverable even when action admission is exhausted.
         Stop => 15,
         PeerFacts { boot, .. } => return Some((16, Some(boot.device_id))),
@@ -46,9 +45,6 @@ fn state_key(command: &InputCommand) -> Option<StateKey> {
         | ApplyOwnerPreferences { .. }
         | ApplyOwnerPause { .. }
         | ReleaseOwnedFocusLock { .. }
-        | PrepareUpdate { .. }
-        | CommitUpdate { .. }
-        | AbortUpdate { .. }
         | LockFocusTo { .. }
         | MovePointerTo(_)
         | ReturnPointerHome
@@ -56,27 +52,16 @@ fn state_key(command: &InputCommand) -> Option<StateKey> {
         | Outbound { .. }
         | OutboundGone { .. }
         | Inbound { .. }
-        | InboundGone { .. }
-        | DndEvent(_)
-        | DndItems { .. }
-        | DndRefused { .. }
-        | PeerMessage { .. }
-        | DndDeliveryReceipt { .. }
-        | DndContentDemand { .. }
-        | LocalUnlock { .. }
-        | SyncUnlockBroadcast { .. }
-        | SyncUnlockQuery { .. }
-        | UnlockReplyReady { .. }
-        | SendMessage { .. } => return None,
+        | InboundGone { .. } => return None,
     };
     Some((kind, None))
 }
 
-pub(super) struct StateCommand(InputCommand);
+pub(super) struct StateCommand(pub(super) InputCommand);
 impl Clone for StateCommand {
     fn clone(&self) -> Self {
         use InputCommand::*;
-        // Stream handles and drag actions are never put in the replacement batch.
+        // Stream handles and actions are never put in the replacement batch.
         let command = match &self.0 {
             Paused(v) => Paused(*v),
             Controllable(v) => Controllable(*v),
@@ -91,21 +76,15 @@ impl Clone for StateCommand {
             LocalDisplays(v) => LocalDisplays(v.clone()),
             LocalDisplayFailure => LocalDisplayFailure,
             EdgeResistance(v) => EdgeResistance(v.clone()),
-            PointerSample {
-                scope,
-                application,
-                sample,
-                hidden,
-            } => PointerSample {
+            PointerSample { scope, sample, hidden } => PointerSample {
                 scope: *scope,
-                application: *application,
+
                 sample: *sample,
                 hidden: *hidden,
             },
             VolumeExit(v, keep) => VolumeExit(v.clone(), keep.clone()),
             Hotkeys(v) => Hotkeys(v.clone()),
             EventFrequency(v) => EventFrequency(*v),
-            DndAvailable(v) => DndAvailable(*v),
             Stop => Stop,
             PeerFacts {
                 boot,
@@ -123,18 +102,10 @@ impl Clone for StateCommand {
         Self(command)
     }
 }
-impl StateCommand {
-    pub(super) fn queued(self) -> Queued {
-        Queued {
-            command: self.0,
-            declaration: Ok(None),
-        }
-    }
-}
 
 #[allow(clippy::large_enum_variant)] // Keep existing action payloads inline in the fixed-capacity queue.
 pub(super) enum Batch {
-    Action(Queued),
+    Action(InputCommand),
     State,
 }
 
@@ -197,7 +168,7 @@ impl Commands {
             self.rejected.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        assert!(self.queue.push(Batch::Action(Queued::prepare(command))).is_ok());
+        assert!(self.queue.push(Batch::Action(command)).is_ok());
     }
     pub(super) fn pop(&self) -> Option<Batch> {
         let batch = self.queue.pop()?;

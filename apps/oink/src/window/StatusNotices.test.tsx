@@ -28,7 +28,7 @@ const overview=(alerts:Alert[]):Overview=>({
   this_device:{id:'0'.repeat(64),name:'This device',os:'macos',fingerprint:'',os_version:'',model:null,app_version:''},
   group:null,service:'degraded',sharing_enabled:true,
   pause:{paused:false,scope:'local',revision:0,author:null,author_name:null,emergency:false,reason:"none",capture_detached:true,settling:false},
-  focus_lock:null,focus:null,onboarding_done:false,alerts,
+  focus_lock:null,focus:null,alerts,
 });
 function show(language:'en'|'zh-Hans'){
   setLanguage(language);

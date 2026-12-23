@@ -31,10 +31,9 @@ fn options(root: &Path, name: &str) -> NodeOptions {
             is_virtual: false,
         }],
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        cursor_trail: false,
+        native_surfaces: false,
     }
 }
 fn session(node: &Node, id: &str) -> pairing::PairView {

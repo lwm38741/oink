@@ -468,7 +468,7 @@ fn reconnect_replays_unconfirmed_focus_entry_after_pair_detach() {
     source.reclaim_focus(None);
     source.drain_outputs();
     let entry = ScreenPos::new(ScreenId::new(PEER, "screen"), Point::new(40., 50.));
-    source.hand_off(entry.clone(), None);
+    source.hand_off(entry.clone());
     // The first FocusEnter is lost while the transport is being replaced.
     source.drain_outputs();
     source.detach_input(PEER);
@@ -503,10 +503,7 @@ fn confirmed_focus_entry_is_not_replayed_on_a_later_reconnect() {
     source.drain_outputs();
     source.reclaim_focus(None);
     source.drain_outputs();
-    source.hand_off(
-        ScreenPos::new(ScreenId::new(PEER, "screen"), Point::new(40., 50.)),
-        None,
-    );
+    source.hand_off(ScreenPos::new(ScreenId::new(PEER, "screen"), Point::new(40., 50.)));
     source.drain_outputs();
     source.detach_input(PEER);
     source.drain_outputs();

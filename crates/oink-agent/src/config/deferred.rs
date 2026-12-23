@@ -152,12 +152,14 @@ mod tests {
             70
         );
         config.edit_forwarding_deferred(revision + 1, patch(80)).unwrap();
-        config.update(|settings| settings.onboarding_done = true).unwrap();
+        config
+            .update(|settings| settings.launch_at_login_configured = true)
+            .unwrap();
         assert!(config.forwarding_persisted());
         let saved = AgentConfig::load_from(dir.path()).unwrap();
         assert_eq!(saved.owner().revision(option), Some(revision + 2));
         assert_eq!(saved.settings.audio.forwarding_volume_percent, 80);
-        assert!(saved.settings.onboarding_done);
+        assert!(saved.settings.launch_at_login_configured);
     }
     #[test]
     fn failed_flush_retains_applied_state_and_retries_latest_snapshot() {

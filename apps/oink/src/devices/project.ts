@@ -27,7 +27,6 @@ export function presentCards(view: DeviceCardsView | null, intents: CardIntent[]
             screenSharing: s?.screen.configuredMode == null ? null : s.screen.configuredMode === 'shared',
             screen: s?.screen.icon === 'fault' ? 'fault' : s?.screen.configuredMode === null || !s ? 'unknown' : s.screen.configuredMode === 'local' ? 'disabled' : 'shared',
             mouse: icon(s?.mouse) as Device['mouse'], keyboard: icon(s?.keyboard) as Device['keyboard'],
-            clipboard: icon(s?.clipboard) as Device['clipboard'],
             speaker: { activity:s?.speaker.activity, configuredMode:s?.speaker.configuredMode, canMakeExit:s?.speaker.makeExitAction.kind==='invoke', waitingForExit, exitUnknown, selectedExitUnavailable:s?.speaker.activity==='waiting_for_exit' && !!s.speaker.receiverDevice, volumeKnown: exit ? exit.volumePercent !== null : forwarding !== null && forwarding !== undefined, mutedKnown: exit ? exit.muted !== null : forwarding !== null && forwarding !== undefined, canSetVolume: exit ? exit.canSet : !!s?.speaker.forwardingControlsToken, mode: icon(s?.speaker) as Device['speaker']['mode'], volume: exit?.volumePercent ?? forwarding?.volumePercent ?? 0, muted: exit?.muted ?? forwarding?.muted ?? false, localOutput: localOutput && { volume: localOutput.volumePercent, muted: localOutput.muted } },
             microphone: s?.microphone && { mode:s.microphone.mode, permissionGranted:s.microphone.permissionGranted,
                 captureActive:s.microphone.captureActive, consumerActive:s.microphone.consumerActive,
@@ -38,8 +37,8 @@ export function presentCards(view: DeviceCardsView | null, intents: CardIntent[]
                 || [s?.mouse.fault?.code,s?.keyboard.fault?.code].some(code=>code==='permission_required'||code==='permission_denied'),
             gameMode: s?.game.preference ?? null, gameActive:s?.game.active ?? null, gameDetected: s?.game.detected ?? undefined,
             canDisableMouse: s?.actions.mouseDisabled?.kind === 'invoke',
-            canPause: card.pause?.action.kind === 'invoke', actionability: Object.fromEntries((['screen','mouse','keyboard','clipboard','speaker'] as const).map(k=>[k,s?.[k].action.kind??'unavailable'])), paused: card.pause?.paused, pauseReason: card.pause?.reason, unknown: s === null,
-            faults: Object.fromEntries((['screen', 'mouse', 'keyboard', 'clipboard', 'speaker'] as const).map(k => [k, problemText(s?.[k].fault?.code ?? 'unrecognized')])),
+            canPause: card.pause?.action.kind === 'invoke', actionability: Object.fromEntries((['screen','mouse','keyboard','speaker'] as const).map(k=>[k,s?.[k].action.kind??'unavailable'])), paused: card.pause?.paused, pauseReason: card.pause?.reason, unknown: s === null,
+            faults: Object.fromEntries((['screen', 'mouse', 'keyboard', 'speaker'] as const).map(k => [k, problemText(s?.[k].fault?.code ?? 'unrecognized')])),
         };
         for (const p of intents.filter(p => p.device === card.device)) {
             if (p.resource === 'pause')
@@ -64,7 +63,7 @@ export function presentCards(view: DeviceCardsView | null, intents: CardIntent[]
                     // screen's pin; the cursor must not override that choice.
                     if(d.cursor==='locked')d.cursor='local';
                 }
-            else if (p.resource === 'mouse' || p.resource === 'keyboard' || p.resource === 'clipboard')
+            else if (p.resource === 'mouse' || p.resource === 'keyboard')
                 {
                     (d[p.resource] as string) = String(p.desired);
                 }
@@ -120,7 +119,6 @@ export function resourceAction(card: DeviceCard, resource: string, desired: stri
         // v1 peers can still overlay a saved mode with their guard. Release it
         // first; the controller configures again only if the owner's result differs.
         case 'keyboard': return desired === 'disabled' ? a.keyboardDisabled : s.keyboard.disabled ? a.keyboardEnabled : desired === 'shared' ? a.keyboardShared : a.keyboardLocal;
-        case 'clipboard': return desired === 'shared' ? a.clipboardShared : a.clipboardLocal;
         case 'speaker': return desired === 'exit' ? s.speaker.makeExitAction : desired === 'forwarding' ? a.forwardingEnabled : s.speaker.configuredMode === 'receiver' ? s.speaker.action : a.forwardingDisabled;
         default: return null;
     }

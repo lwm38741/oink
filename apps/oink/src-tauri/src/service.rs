@@ -40,6 +40,7 @@ impl Startup {
             Default::default(),
         )
     }
+    #[cfg(test)]
     pub(crate) fn ready(&self) -> bool {
         matches!(*self.0.borrow(), Phase::Finished(Ok(())))
     }
@@ -100,7 +101,6 @@ impl Startup {
                     ]
                     .iter()
                     .any(|code| error.starts_with(code))
-                        || error == "oink_update_in_progress"
                 };
                 if allowed {
                     *state = Phase::Starting;
@@ -327,7 +327,7 @@ pub fn wait_previous_pair(data_dir: &Path) -> Result<(), String> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("原有 Oink 进程未退出".into());
+            return Err("原有 KVM Lite 进程未退出".into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }

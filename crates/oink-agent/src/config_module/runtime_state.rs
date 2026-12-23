@@ -83,12 +83,11 @@ impl Owner {
         self.state = candidate;
         // Revoke synchronously before publishing the new membership. A failed
         // journal write also revokes live readers; the store fails closed.
-        self.reconcile_source_grants();
         self.pointer_shortcuts_pending = true;
         self.publish_nearby();
         self.stored = stored;
         self.needs_apply = true;
-        let _ = self.refresh_diagnostics();
+
         self.finish_apply()?;
         self.reconcile_pointer_shortcuts()?;
         self.reconcile_member_admission(introduced);
@@ -115,20 +114,7 @@ impl Owner {
         self.pointer_shortcuts_pending = false;
         Ok(())
     }
-    fn reconcile_source_grants(&self) {
-        if let Some(grants) = &self.shared.source_grants
-            && grants
-                .reconcile_members(self.state.roster().members().map(|m| (m.device, m.add)))
-                .is_err()
-        {
-            tracing::warn!(
-                reason = "source_links_persist_failed",
-                "persistent source files unavailable"
-            );
-        }
-    }
     fn finish_apply(&mut self) -> ApiResult<()> {
-        self.reconcile_source_grants();
         self.application.apply_state(&self.stored).map_err(internal)?;
         self.local
             .edit(|raw| {
@@ -151,23 +137,7 @@ impl Owner {
         }
         Ok(())
     }
-    pub(crate) fn observe_display_layout_dependency(
-        &mut self,
-        group: GroupId,
-        version: dto::ConfigVersion,
-    ) -> ApiResult<()> {
-        if group != self.state.roster().anchor().group {
-            return Err(invalid("layout dependency belongs to another group"));
-        }
-        if !self.display_layout_pending()?
-            || self.display_layout_dependency.as_ref().is_some_and(|(_, current)| {
-                v1::retained::layout_version_cmp(current, &version).is_ok_and(|o| o.is_lt())
-            })
-        {
-            self.display_layout_dependency = Some((group, version));
-        }
-        Ok(())
-    }
+
     fn display_layout_pending(&mut self) -> ApiResult<bool> {
         let Some((group, version)) = &self.display_layout_dependency else {
             return Ok(false);
@@ -465,7 +435,7 @@ impl Owner {
                 }
             })
             .collect();
-        let _ = self.refresh_diagnostics();
+
         self.shared.members.publish(MemberTable { members: table });
         self.shared.local_facts.publish(self.local.value().clone());
         let advert = Advert::local(
@@ -505,14 +475,6 @@ impl Owner {
             member.facts = Some(facts.clone());
         }
         self.shared.members.publish(members);
-        let previous = self.shared.diagnostic_layout.load();
-        if let Some(previous) = previous.as_ref() {
-            let mut inputs = previous.clone();
-            if let Some(device) = inputs.devices.iter_mut().find(|device| device.device == peer) {
-                device.facts = Some(facts);
-            }
-            self.shared.diagnostic_layout.publish(Some(inputs));
-        }
     }
 
     pub(crate) fn publish_facts(&mut self) -> ApiResult<u64> {
@@ -588,30 +550,7 @@ impl Owner {
         self.publish()?;
         self.publish_facts()
     }
-    pub(crate) fn publish_native_arrangement(&mut self, token: String) -> ApiResult<u64> {
-        if self
-            .local
-            .value()
-            .native_arrangement_token()
-            .map_err(internal)?
-            .as_ref()
-            .map(|t| t.0.as_str())
-            == Some(token.as_str())
-        {
-            return self.local.value().fact_sequence().map_err(internal);
-        }
-        self.local
-            .edit(|raw| {
-                raw.insert(22, RawValue::Text(token));
-                Ok(())
-            })
-            .map_err(internal)?;
-        // Profile queries read the member table, not local_facts. Publish the
-        // completed observation there before returning; otherwise an unrelated
-        // startup publication exposes this token later and invalidates Create.
-        self.publish()?;
-        self.publish_facts()
-    }
+
     pub(crate) fn device_control(&mut self, peer: DeviceId, message: Message) -> ApiResult<()> {
         if !(0x0d23..=0x0d30).contains(&message.type_id()) && message.type_id() != 0x0110 {
             return Err(invalid("invalid device control message"));
@@ -725,7 +664,7 @@ impl Owner {
         self.displays_observed = true;
         self.displays = displays.clone();
         self.observe_display_facts()?;
-        let _ = self.refresh_diagnostics();
+
         // Low can deliver a saved catalog before its C0 manual layout. Importing
         // hotplug into the old register would create a competing LWW edit and
         // discard that known manual placement. Facts remain immediate; applying
@@ -779,7 +718,7 @@ impl Owner {
     }
     pub(crate) fn publish_displays(&mut self) -> ApiResult<()> {
         self.observe_display_facts()?;
-        let _ = self.refresh_diagnostics();
+
         self.publish_facts()?;
         Ok(())
     }
@@ -953,9 +892,5 @@ impl Owner {
         dial.requested = true;
         self.tick();
         Ok(())
-    }
-    pub(crate) fn router_compiled(&mut self, compiled: crate::diagnostics::layout::RouterCompilation) {
-        self.router_compilation = Some(compiled);
-        let _ = self.refresh_diagnostics();
     }
 }

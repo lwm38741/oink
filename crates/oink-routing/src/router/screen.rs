@@ -43,7 +43,6 @@ impl Router {
             return;
         };
         self.end_focus_lock();
-        self.dnd_abort("focus screen disabled");
         self.cancel_source_contacts();
         self.cancel_received_contacts();
         let keys: Vec<_> = self.keys.drain().collect();
@@ -76,7 +75,7 @@ impl Router {
         if target.screen.device == self.me() {
             self.reclaim_focus(Some(target));
         } else {
-            self.hand_off(target, None);
+            self.hand_off(target);
         }
     }
 }

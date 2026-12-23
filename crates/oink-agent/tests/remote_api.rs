@@ -40,309 +40,31 @@ async fn start_with_input(dir: &std::path::Path, input: FakeInput) -> Node {
         input: Arc::new(input),
         displays: vec![display()],
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        cursor_trail: false,
+        native_surfaces: false,
     })
     .await
     .unwrap()
 }
 
 #[test]
-fn layout_profiles_use_the_ui_dispatch_path_over_ipc() {
-    use oink_agent::api::{Request, dispatch};
-    use oink_agent::layout_profiles::types::{Create, LayoutProfilesState};
-    let _scenario = test_watchdog::Scenario::new(module_path!(), "layout_profiles_use_the_ui_dispatch_path_over_ipc");
-    let dir = tempfile::tempdir().unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let node = rt.block_on(start(dir.path()));
-    let server = rt.block_on(Server::start(node.clone())).unwrap();
-    let remote = RemoteApi::new(dir.path());
-    // Tauri dispatches through RemoteApi; the generic CLI calls Client directly.
-    let query = serde_json::to_value(dispatch(&remote, Request::LayoutProfiles).unwrap()).unwrap();
-    let state: LayoutProfilesState = serde_json::from_value(query.clone())
-        .unwrap_or_else(|error| panic!("UI profile query failed: {error}; reply={query}"));
-    assert!(state.create_enabled);
-    let saved = dispatch(
-        &remote,
-        Request::CreateLayoutProfile(Create {
-            request_id: "ui-save-as".into(),
-            expected_token: state.token,
-            name: "Desk".into(),
-        }),
-    )
-    .unwrap();
-    let saved: LayoutProfilesState = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
-    assert_eq!(saved.profiles.len(), 2);
-    let direct: LayoutProfilesState = serde_json::from_value(
-        Client::connect(dir.path())
-            .unwrap()
-            .call(Request::LayoutProfiles)
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved, direct);
-    rt.block_on(server.close());
-    rt.block_on(node.shutdown());
-    rt.shutdown_timeout(Duration::from_millis(200));
-}
-
-#[derive(Debug)]
-struct RigidDisplays {
-    native_supported: bool,
-    writes: std::sync::atomic::AtomicUsize,
-    first_read_pause: Mutex<Option<NativeReadPause>>,
-}
-#[derive(Debug)]
-struct NativeReadPause {
-    entered: std::sync::mpsc::Sender<()>,
-    resume: std::sync::mpsc::Receiver<()>,
-}
-impl oink_display::DisplayBackend for RigidDisplays {
-    fn displays(&self) -> Result<Vec<DisplayInfo>, oink_display::DisplayError> {
-        Ok(vec![display()])
+fn retired_commands_are_not_part_of_the_ipc_api() {
+    use oink_agent::api::Request;
+    for method in [
+        "clipboard_settings",
+        "clipboard_activity",
+        "received_files_usage",
+        "auto_unlock_status",
+        "query_update_status",
+        "connection_quality",
+        "audio_quality",
+        "diagnostics_status",
+        "layout_profiles",
+    ] {
+        let request = serde_json::json!({"method": method});
+        assert!(serde_json::from_value::<Request>(request).is_err(), "{method}");
     }
-    fn watch(&self, _: oink_display::ChangeHandler) -> Result<(), oink_display::DisplayError> {
-        Ok(())
-    }
-    fn native_configuration(
-        &self,
-    ) -> Result<oink_display::arrangement::NativeConfiguration, oink_display::DisplayError> {
-        if let Some(pause) = self.first_read_pause.lock().unwrap().take() {
-            pause.entered.send(()).unwrap();
-            pause.resume.recv_timeout(Duration::from_secs(10)).unwrap();
-        }
-        if !self.native_supported {
-            return Err(oink_display::DisplayError::Unsupported);
-        }
-        Ok(oink_display::arrangement::NativeConfiguration {
-            displays: vec![oink_display::arrangement::NativeDisplay {
-                key: "main".into(),
-                bounds: display().bounds,
-                primary: true,
-                mirror_of: None,
-                mode: "fixed".into(),
-            }],
-        })
-    }
-    fn apply_native_origins(
-        &self,
-        _: &oink_display::arrangement::NativeConfiguration,
-        _: &[oink_display::arrangement::NativeOrigin],
-    ) -> Result<oink_display::arrangement::NativeConfiguration, oink_display::DisplayError> {
-        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Err(oink_display::DisplayError::Unsupported)
-    }
-}
-
-fn rigid_ui_edit(native_supported: bool, pause_first_read: bool) {
-    use oink_agent::api::{Request, dispatch};
-    use oink_agent::layout_profiles::types::*;
-    let dir = tempfile::tempdir().unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let (entered, reading) = std::sync::mpsc::channel();
-    let (resume, resumed) = std::sync::mpsc::channel();
-    let displays = Arc::new(RigidDisplays {
-        native_supported,
-        writes: Default::default(),
-        first_read_pause: Mutex::new(pause_first_read.then_some(NativeReadPause {
-            entered,
-            resume: resumed,
-        })),
-    });
-    let mut startup = rt.spawn(Node::start_with_fake_platform(NodeOptions {
-        net: oink_test_support::network_config(dir.path().into(), "rigid", 0),
-        input: Arc::new(FakeInput::new()),
-        displays: vec![display()],
-        display_backend: Some(displays.clone()),
-        clipboard: None,
-        mode_switch_in_callback: true,
-        capture_reports_key_repeat: true,
-        cursor_trail: false,
-    }));
-    // Force the first native observation to straddle startup, independently of
-    // host load. Before the startup fence, Node returned a ready profile while
-    // this read was still blocked, so publishing it invalidated the UI token.
-    let early = if pause_first_read {
-        reading.recv_timeout(Duration::from_secs(10)).unwrap();
-        rt.block_on(async {
-            tokio::time::timeout(Duration::from_millis(200), &mut startup)
-                .await
-                .ok()
-        })
-    } else {
-        None
-    };
-    let returned_before_observation = early.is_some();
-    let node = if let Some(early) = early {
-        early.unwrap().unwrap()
-    } else {
-        if pause_first_read {
-            resume.send(()).unwrap();
-        }
-        rt.block_on(startup).unwrap().unwrap()
-    };
-    let server = rt.block_on(Server::start(node.clone())).unwrap();
-    let client = Client::connect(dir.path()).unwrap();
-    let query =
-        || -> LayoutProfilesState { serde_json::from_value(client.call(Request::LayoutProfiles).unwrap()).unwrap() };
-    let state = query();
-    assert!(state.devices[0].sync_system_arrangement);
-    if !native_supported {
-        assert_eq!(state.devices[0].availability, Availability::Unavailable);
-        // Even an enabled preference cannot turn a rigid edit into a native write.
-        client
-            .call(Request::SetSyncSystemArrangement(SettingRequest {
-                request_id: "enable-unsupported".into(),
-                device: node.id().into(),
-                expected_preference_token: state.devices[0].preference_token.clone(),
-                enabled: true,
-            }))
-            .unwrap();
-    }
-    let state = query();
-    assert!(state.devices[0].sync_system_arrangement);
-    if returned_before_observation {
-        assert_eq!(state.devices[0].availability, Availability::Unavailable);
-        resume.send(()).unwrap();
-        wait("first native publication", || {
-            query().devices[0].availability == Availability::Ready
-        });
-        // Geometry and owner settings stayed equal; only the first read-only
-        // native token/availability changed after the UI obtained its token.
-        let observed = query();
-        assert_ne!(state.token, observed.token);
-        assert_eq!(
-            state.snapshot.as_ref().unwrap().placements,
-            observed.snapshot.as_ref().unwrap().placements
-        );
-    }
-    let before = state.snapshot.unwrap();
-    let mut placements = before.placements.clone();
-    placements[0].origin.x += 0.2;
-    let remote = RemoteApi::new(dir.path());
-    // Isolate Commit from the startup query: obtain the token via the CLI path,
-    // then dispatch the edit exactly as Tauri does.
-    let reply = serde_json::to_value(
-        dispatch(
-            &remote,
-            Request::CommitArrangement(CommitRequest {
-                screen_shared: Vec::new(),
-                request_id: "rigid-edit".into(),
-                expected_token: state.token,
-                placements: placements.clone(),
-                native_plan_tokens: vec![],
-                disabled: vec![],
-            }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let accepted: OperationReply =
-        serde_json::from_value(reply.clone()).unwrap_or_else(|e| panic!("rigid UI commit refused: {e}; {reply}"));
-    assert!(
-        !returned_before_observation,
-        "startup exposed ready layout before its first native observation"
-    );
-    let mut settled = None;
-    wait("rigid edit terminal result", || {
-        let value = query();
-        if value
-            .operation
-            .as_ref()
-            .is_some_and(|op| op.id == accepted.operation_id && op.status != OperationStatus::Running)
-        {
-            settled = value.operation;
-            true
-        } else {
-            false
-        }
-    });
-    let op = settled.unwrap();
-    assert_eq!(op.status, OperationStatus::Applied);
-    assert!(op.owners.is_empty());
-    assert!(op.native_restore_devices.is_empty());
-    let after = op.after.unwrap();
-    assert_eq!(after.placements, placements);
-    // Repeated read-only observations must preserve even the native tokens.
-    assert_eq!(after.native, before.native);
-    assert_eq!(displays.writes.load(std::sync::atomic::Ordering::SeqCst), 0);
-    rt.block_on(server.close());
-    rt.block_on(node.shutdown());
-    rt.shutdown_timeout(Duration::from_millis(200));
-}
-
-#[test]
-fn rigid_ui_edit_with_system_arrangement_setting_off() {
-    rigid_ui_edit(true, false);
-}
-#[test]
-fn rigid_ui_edit_with_unsupported_system_arrangement_writes() {
-    rigid_ui_edit(false, false);
-}
-
-#[test]
-fn rigid_ui_edit_waits_for_initial_native_observation() {
-    rigid_ui_edit(true, true);
-}
-
-#[test]
-fn all_layout_profile_requests_preserve_params_and_replies_over_ui_ipc() {
-    use oink_agent::api::{Request, dispatch};
-    use serde_json::{Value, json};
-    use std::io::{BufRead, Write};
-    let device = "01".repeat(32);
-    let screen = json!({"device":device,"display":"main"});
-    let snapshot = json!({"placements":[],"disabled":[],"native":[],"active_profile_id":"profile",
-        "topology":{"gap_travel":false,"overlap_tolerance":0.0,"minimum_portal":0.0,
-            "portal_snap":0.0,"walls":true,"endpoint_reach":0.0}});
-    let requests = vec![
-        json!({"method":"layout_profiles"}),
-        json!({"method":"create_layout_profile","params":{"request_id":"as","expected_token":"state","name":"Desk"}}),
-        json!({"method":"rename_layout_profile","params":{"request_id":"rename","expected_catalog_token":"catalog","profile_id":"profile","name":"Office"}}),
-        json!({"method":"delete_layout_profile","params":{"request_id":"delete","expected_catalog_token":"catalog","profile_id":"profile"}}),
-        json!({"method":"load_layout_profile","params":{"request_id":"load","expected_token":"state","profile_id":"profile"}}),
-        json!({"method":"layout_profile_operation","params":{"request_id":"load"}}),
-        json!({"method":"set_sync_system_arrangement","params":{"request_id":"setting","device":device,"expected_preference_token":"preference","enabled":true}}),
-        json!({"method":"preview_system_arrangement","params":{"sequence":"18446744073709551615","expected_token":"state","device":device,"moved_screen":screen,"desired_canvas_origin":{"x":1.25,"y":-2.5}}}),
-        json!({"method":"commit_arrangement","params":{"request_id":"commit","expected_token":"state","placements":[{"device":device,"origin":{"x":1.0,"y":2.0},"scale":0.01}],"native_plan_tokens":["plan"],"disabled":[{"screen":screen,"disabled":true}]}}),
-        json!({"method":"reset_arrangement","params":{"request_id":"reset","expected_token":"state"}}),
-        json!({"method":"commit_arrangement","params":{"request_id":"visibility","expected_token":"state","placements":[],"native_plan_tokens":[],"disabled":[],"screen_shared":[{"device":device,"shared":false}]}}),
-        json!({"method":"replay_arrangement","params":{"request_id":"replay","expected_token":"state","from":snapshot,"target":snapshot,"native_restore_devices":[device],"direction":"undo","original_kind":"load"}}),
-    ];
-    let dir = tempfile::tempdir().unwrap();
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-    std::fs::write(
-        dir.path().join("ipc.json"),
-        serde_json::to_vec(&json!({
-            "port":listener.local_addr().unwrap().port(), "token":"profile-ipc-test"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let count = requests.len();
-    let server = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = std::io::BufReader::new(stream);
-        for _ in 0..count {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let envelope: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(envelope["token"], "profile-ipc-test");
-            // Echo the wire request as the payload, so every method and field
-            // must survive both dispatch layers and the real TCP connection.
-            writeln!(reader.get_mut(), "{}", json!({"ok":envelope["call"]})).unwrap();
-        }
-    });
-    let remote = RemoteApi::new(dir.path());
-    for expected in requests {
-        let request: Request = serde_json::from_value(expected.clone()).unwrap();
-        let reply = dispatch(&remote, request).unwrap();
-        assert_eq!(serde_json::to_value(reply).unwrap(), expected);
-    }
-    server.join().unwrap();
 }
 
 #[test]
@@ -366,59 +88,29 @@ fn partial_preference_commands_persist_only_explicit_local_choices() {
         .set_ui_preferences(serde_json::from_value(json!({"show_status_icon":true})).unwrap())
         .unwrap();
     remote
-        .set_ui_preferences(serde_json::from_value(json!({"confirm_quit":false})).unwrap())
-        .unwrap();
-    remote
-        .set_ui_preferences(serde_json::from_value(json!({"theme_accent":{"dark":"#112233"}})).unwrap())
-        .unwrap();
-    remote
-        .set_clipboard_settings(
-            serde_json::from_value(
-                json!({"text":false,"rich_text":false,"images":false,"files":false,"custom":false,"send":false}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    remote
-        .set_clipboard_settings(serde_json::from_value(json!({"text":true})).unwrap())
-        .unwrap();
-    remote
         .set_audio_settings(serde_json::from_value(json!({"keep_local_playback":false,"receive_output":null})).unwrap())
         .unwrap();
     remote
         .set_input_settings(
-            serde_json::from_value(json!({"event_frequency":"hz125","emergency_hold_ms":5000,"forward_wheel_by_lines":false,"forward_injected_input":true})).unwrap(),
+            serde_json::from_value(
+                json!({"event_frequency":"hz125","forward_wheel_by_lines":false,"forward_injected_input":true}),
+            )
+            .unwrap(),
         )
         .unwrap();
     let applied = read();
     assert_eq!(
         applied["local"],
         json!({
-            "show_status_icon":true,"confirm_quit":false,"theme_accent":{"dark":"#112233"},
-            "clipboard":{"send":false},"audio":{"keep_local_playback":false,"receive_output":null},
-            "event_frequency":"hz125","emergency_hold_ms":5000,
+            "show_status_icon":true,
+            "audio":{"keep_local_playback":false,"receive_output":null},
+            "event_frequency":"hz125",
             "routing":{"forward_wheel_by_lines":false,"forward_injected_input":true}
         })
     );
     assert_eq!(applied["device_options_cbor"], before["device_options_cbor"]);
     assert!(!remote.input_settings().unwrap().forward_wheel_by_lines);
     assert!(remote.input_settings().unwrap().forward_injected_input);
-    assert_eq!(remote.ui_preferences().unwrap().theme_accent.light.as_str(), "#FF6B8E");
-    assert!(!remote.clipboard_settings().unwrap().send);
-    let wire = serde_json::to_value(remote.clipboard_settings().unwrap()).unwrap();
-    for key in ["text", "rich_text", "images", "files", "custom"] {
-        assert_eq!(wire[key], true);
-    }
-    assert!(
-        remote
-            .set_ui_preferences(serde_json::from_value(json!({"confirm_quit":null})).unwrap())
-            .is_err()
-    );
-    assert!(
-        remote
-            .set_clipboard_settings(serde_json::from_value(json!({"unknown":false})).unwrap())
-            .is_err()
-    );
     assert!(
         remote
             .set_audio_settings(serde_json::from_value(json!({"forwarding_volume_percent":201})).unwrap())
@@ -444,9 +136,7 @@ fn partial_preference_commands_persist_only_explicit_local_choices() {
     rt.block_on(server.close());
     rt.block_on(node.shutdown());
     let config = oink_agent::config::AgentConfig::load_from(dir.path()).unwrap();
-    assert!(!config.settings.confirm_quit);
     assert!(config.settings.show_status_icon);
-    assert!(!config.settings.clipboard.unwrap().send);
     rt.shutdown_timeout(Duration::from_millis(200));
 }
 
@@ -465,7 +155,6 @@ fn unrelated_input_preferences_preserve_saved_hotkeys_without_projected_defaults
     let read =
         || -> Value { serde_json::from_slice(&std::fs::read(dir.path().join("settings.json")).unwrap()).unwrap() };
     let hotkeys = json!([
-        {"action":"toggle_sharing","keys":["Ctrl","Alt","S"],"enabled":true},
         {"action":"lock_remote_windows","keys":["Meta","Shift","L"],"enabled":false},
         {"action":"lock_escape","keys":["Alt"],"enabled":true}
     ]);
@@ -473,16 +162,18 @@ fn unrelated_input_preferences_preserve_saved_hotkeys_without_projected_defaults
         .set_input_settings(serde_json::from_value(json!({"hotkeys":hotkeys})).unwrap())
         .unwrap();
     assert_eq!(read()["local"]["hotkeys"], hotkeys);
-    // The API projects a missing new action's default and, on Mac, hides the
-    // Windows-only action. Neither projection is a user edit to the saved list.
+    let projected = remote.input_settings().unwrap().hotkeys;
     assert!(
-        remote
-            .input_settings()
-            .unwrap()
-            .hotkeys
+        projected
             .iter()
-            .any(|h| h.action == oink_agent::api::HotkeyAction::ToggleMicrophoneMute)
+            .any(|h| h.action == oink_agent::api::HotkeyAction::LockEscape)
     );
+    assert!(projected.iter().all(|h| matches!(
+        h.action,
+        oink_agent::api::HotkeyAction::LockEscape
+            | oink_agent::api::HotkeyAction::LockRemoteWindows
+            | oink_agent::api::HotkeyAction::MovePointerTo
+    )));
     for value in [false, true] {
         remote
             .set_input_settings(serde_json::from_value(json!({"forward_wheel_by_lines":value})).unwrap())
@@ -545,8 +236,6 @@ async fn tolerant_settings_startup_preserves_files_and_reports_local_issues_scen
             .get("layout_projection_enabled")
             .is_none()
     );
-    node.preview_layout_projection(1, vec![], vec![], false, None).unwrap();
-    node.preview_layout_projection(1, vec![], vec![], true, None).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()["local"],
         serde_json::from_str::<serde_json::Value>(&original).unwrap()["local"]
@@ -573,46 +262,22 @@ fn saved_layout(dir: &std::path::Path) -> oink_display::layout::Layout {
 }
 
 #[test]
-fn configured_game_hotkey_reaches_the_agent_action() {
-    let _scenario = test_watchdog::Scenario::new(module_path!(), "configured_game_hotkey_reaches_the_agent_action");
-    use oink_agent::api::HotkeyAction;
-    use oink_input::{CapturedEvent, Disposition, InputEvent, KeyCode, SourceKind};
-    let dir = std::env::temp_dir().join(format!("oink-game-hotkey-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn retired_game_hotkey_cannot_be_registered() {
+    let _scenario = test_watchdog::Scenario::new(module_path!(), "retired_game_hotkey_cannot_be_registered");
+    let dir = tempfile::tempdir().unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let input = FakeInput::new();
-    let node = rt.block_on(start_with_input(&dir, input.clone()));
+    let node = rt.block_on(start(dir.path()));
     let mut settings = node.input_settings().unwrap();
-    let game = settings
-        .hotkeys
-        .iter_mut()
-        .find(|h| h.action == HotkeyAction::ToggleGameMode)
-        .unwrap();
-    assert!(game.enabled, "all default shortcuts are enabled");
-    game.enabled = true;
-    game.keys = vec!["Ctrl".into(), "Alt".into(), "G".into()];
-    node.set_input_settings(settings.into()).unwrap();
-    let feed = |code, pressed| {
-        input.feed(&CapturedEvent {
-            physical: true,
-            event: InputEvent::Key { code, pressed },
-            source: SourceKind::Keyboard,
-            time_us: 0,
-            cursor: None,
-        })
-    };
-    for active in [true, false] {
-        feed(KeyCode::LEFT_CTRL, true);
-        feed(KeyCode::LEFT_ALT, true);
-        assert_eq!(feed(KeyCode::keyboard(0x0a), true), Disposition::Swallow);
-        wait("game hotkey action", || node.game_mode().unwrap().active == active);
-        assert_eq!(feed(KeyCode::keyboard(0x0a), false), Disposition::Swallow);
-        feed(KeyCode::LEFT_ALT, false);
-        feed(KeyCode::LEFT_CTRL, false);
-    }
-    assert_eq!(node.game_mode().unwrap().mode, oink_routing::GameMode::Off);
+    settings.hotkeys.push(oink_agent::api::Hotkey {
+        action: oink_agent::api::HotkeyAction::ToggleGameMode,
+        device: None,
+        profile: None,
+        keys: vec!["Ctrl".into(), "Alt".into(), "G".into()],
+        enabled: true,
+    });
+    assert!(node.set_input_settings(settings.into()).is_err());
+    rt.block_on(node.shutdown());
     rt.shutdown_timeout(Duration::from_millis(200));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn wait(what: &str, mut f: impl FnMut() -> bool) {
@@ -790,13 +455,6 @@ fn remote_api_calls_subscribes_and_sees_stop() {
     let server = rt.block_on(Server::start(node.clone())).unwrap();
 
     let remote = RemoteApi::new(&dir);
-    // Receive history is an authenticated local query, independent of UI demand.
-    let quality = remote.audio_quality().unwrap();
-    assert!(quality.sources.is_empty());
-    let shape = serde_json::to_value(quality).unwrap();
-    assert!(shape["revision"].is_u64());
-    assert!(shape["sampled_at_ms"].is_u64());
-    assert_eq!(shape["sources"], serde_json::json!([]));
     // 调用：与服务进程内的结果相同。
     let local = node.overview().unwrap();
     let over = remote.overview().unwrap();
@@ -833,23 +491,6 @@ fn remote_api_calls_subscribes_and_sees_stop() {
         })
     };
     assert_eq!(conn_rx.recv().unwrap().pid, std::process::id());
-    // Recorder recovery is asynchronous even for an empty isolated directory.
-    // The export API explicitly rejects requests until that startup phase completes.
-    wait("diagnostics startup recovery", || {
-        !remote.diagnostics_status().unwrap().recovering
-    });
-    let bundle = remote.export_diagnostics().unwrap();
-    assert_eq!(bundle.cutoff_complete, Some(true));
-    assert_eq!(bundle.included_device_count, Some(1));
-    assert_eq!(bundle.missing_device_count, Some(0));
-    let status = remote.diagnostics_status().unwrap();
-    assert!(status.oldest_utc_us.is_some());
-    assert!(status.newest_utc_us.is_some());
-    assert!(std::path::Path::new(&bundle.path).exists());
-    assert_eq!(
-        std::path::Path::new(&bundle.path).parent().unwrap(),
-        std::path::Path::new(&remote.diagnostics_folder().unwrap())
-    );
     let mut settings = remote.audio_status().unwrap().settings;
     settings.keep_local_playback = !settings.keep_local_playback;
     remote.set_audio_settings(settings.clone().into()).unwrap();
@@ -977,22 +618,14 @@ fn remote_api_reconnects_to_new_endpoint_and_sees_crash() {
 }
 
 #[test]
-fn measured_layout_restore_is_exact_and_interactive_resize_is_proportional_over_ipc() {
-    use oink_agent::api::{Placement, ScreenKey};
-    let _scenario = test_watchdog::Scenario::new(
-        module_path!(),
-        "measured_layout_restore_is_exact_and_interactive_resize_is_proportional_over_ipc",
-    );
+fn uniform_layout_scale_and_exact_restore_over_ipc() {
+    use oink_agent::api::Placement;
+    let _scenario = test_watchdog::Scenario::new(module_path!(), "uniform_layout_scale_and_exact_restore_over_ipc");
     let dir = tempfile::tempdir().unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let node = rt.block_on(start(dir.path()));
     let server = rt.block_on(Server::start(node.clone())).unwrap();
     let remote = RemoteApi::new(dir.path());
-    let key = ScreenKey {
-        device: node.id().into(),
-        display: "main".into(),
-    };
-    // Undo restores one uniform native-to-canvas scale.
     let placement = Placement {
         device: node.id().into(),
         origin: Point::new(0.0, 0.0),
@@ -1003,9 +636,11 @@ fn measured_layout_restore_is_exact_and_interactive_resize_is_proportional_over_
         saved.geometry.screens[0].size,
         Size::new(344.2 / 686.0, 344.2 / 686.0 * 0.625)
     );
-    // The editor request is a resize of that measured rectangle, not a new measurement.
     let resized = remote
-        .set_screen_size(key, Size::new(688.4 / 686.0, 300.0 / 686.0))
+        .save_layout(vec![Placement {
+            scale: placement.scale * 2.0,
+            ..placement.clone()
+        }])
         .unwrap();
     assert_eq!(
         resized.geometry.screens[0].size,
@@ -1021,29 +656,6 @@ fn measured_layout_restore_is_exact_and_interactive_resize_is_proportional_over_
         (persisted.screens[0].rect.w, persisted.screens[0].rect.h),
         (344.2 / 686.0, 344.2 / 686.0 * 0.625)
     );
-    server.stop();
-    rt.block_on(node.shutdown());
-}
-
-#[test]
-fn reset_uses_live_display_facts_without_os_writes() {
-    let dir = tempfile::tempdir().unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let node = rt.block_on(start(dir.path()));
-    let server = rt.block_on(Server::start(node.clone())).unwrap();
-    let remote = RemoteApi::new(dir.path());
-    remote
-        .set_screen_size(
-            oink_agent::api::ScreenKey {
-                device: node.id().into(),
-                display: "main".into(),
-            },
-            Size::new(600.0 / 686.0, 375.0 / 686.0),
-        )
-        .unwrap();
-    remote.reset_initial_layout().unwrap();
-    assert_eq!(node.layout().0.screens[0].rect.w, 400.0 / 686.0);
-    assert!(!dir.path().join("system-arrangement.json").exists());
     server.stop();
     rt.block_on(node.shutdown());
 }

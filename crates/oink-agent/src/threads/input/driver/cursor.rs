@@ -26,7 +26,7 @@ pub(super) struct State {
     pub revision: u64,
     pub pending: Option<Pending>,
     reconcile: Reconciler,
-    diagnostics: crate::diagnostics::cursor_reconciliation::State,
+
     late: Option<Receiver<Snapshot>>,
 }
 pub(super) struct Pending {
@@ -39,7 +39,7 @@ pub(super) struct Pending {
     pub retry: Option<Instant>,
     pub at: Instant,
     time: Option<CaptureTime>,
-    report: Option<crate::telemetry::Stamp>,
+
     pub(super) arrival: Option<(DeviceId, CaptureTime, Instant, bool)>,
     game_escape: bool,
 }
@@ -58,11 +58,6 @@ pub(super) fn pointer_motion(message: &Message, include_relative: bool) -> bool 
     }
 }
 impl Driver {
-    pub(super) fn cursor_diagnostics(&mut self) {
-        self.cursor
-            .diagnostics
-            .emit(self.micros(), self.inject.trace.as_deref());
-    }
     pub(super) fn cursor_invalidate(&mut self) {
         self.cursor.context = None;
     }
@@ -87,14 +82,9 @@ impl Driver {
     }
     pub(super) fn cursor_inbound(&mut self, peer: DeviceId, message: Message, source: Option<DeviceId>) {
         self.cursor_scope();
-        // SourceStart discards motion, including its virtual displacement. If
-        // Router advances first, a later read timeout can replay the lost delta.
-        if pointer_motion(&message, true) && self.inject.discard_source_motion() {
-            return;
-        }
         if let Some(late) = self.cursor.late.take() {
             match late.try_recv() {
-                Ok(sample) => self.cursor.diagnostics.late(sample.read_us),
+                Ok(_) => (),
                 Err(TryRecvError::Empty) => self.cursor.late = Some(late),
                 Err(TryRecvError::Disconnected) => {}
             }
@@ -130,7 +120,7 @@ impl Driver {
                 retry: None,
                 at: self.now,
                 time: self.input_time,
-                report: self.input_report,
+
                 arrival: None,
             });
             return;
@@ -145,18 +135,8 @@ impl Driver {
         let Some(mut pending) = self.cursor.pending.take() else {
             return;
         };
-        if pending.scope != self.cursor.scope
-            || !self.adapter.attached(pending.peer)
-            || self.stopping
-            || self.paused
-            || self.update_hold.is_some()
-        {
+        if pending.scope != self.cursor.scope || !self.adapter.attached(pending.peer) || self.stopping || self.paused {
             return; // A focus/session/safety boundary never replays old input.
-        }
-        // The press may have begun while this packet waited for its FIFO read.
-        // Apply the same discard policy before either reconciliation or timeout.
-        if self.inject.discard_source_motion() {
-            return;
         }
         if pending.game_escape
             && !self
@@ -167,34 +147,29 @@ impl Driver {
             // A local release can race the pending read. Route relative motion
             // normally, without adopting the sample or scheduling another read.
             self.input_time = pending.time;
-            self.input_report = pending.report;
+
             self.adapter.inbound(pending.peer, pending.message);
             self.outputs(pending.source);
             if let Some((source, time, arrived, lossy)) = pending.arrival {
                 self.record_jitter(pending.peer, source, time, arrived, lossy);
             }
             self.input_time = None;
-            self.input_report = None;
+
             return;
         }
         if self.now.saturating_duration_since(pending.at) >= MAX_WAIT {
-            self.cursor.diagnostics.timeout(
-                self.now.saturating_duration_since(pending.at).as_micros() as u64,
-                self.micros(),
-                self.inject.trace.as_deref(),
-            );
             self.cursor.late = Some(pending.read);
             // No sample, rebase, clip refresh, fault or retroactive replay. Route
             // from today's predicted state and let later input follow in FIFO.
             self.input_time = pending.time;
-            self.input_report = pending.report;
+
             self.adapter.inbound(pending.peer, pending.message);
             self.outputs(pending.source);
             if let Some((source, time, arrived, lossy)) = pending.arrival {
                 self.record_jitter(pending.peer, source, time, arrived, lossy);
             }
             self.input_time = None;
-            self.input_report = None;
+
             return;
         }
         if let Some(retry) = pending.retry {
@@ -225,13 +200,7 @@ impl Driver {
         let decision = sample.map_or(Decision::Unavailable, |s| {
             self.cursor.reconcile.observe(pending.scope, s.observation, now)
         });
-        self.cursor.diagnostics.observe(
-            decision,
-            sample.map_or(0, |s| s.read_us),
-            self.now.saturating_duration_since(pending.at).as_micros() as u64,
-            now,
-            self.inject.trace.as_deref(),
-        );
+
         match decision {
             Decision::WaitUntil(at) => {
                 pending.retry = Some(self.start + Duration::from_micros(at));
@@ -266,13 +235,12 @@ impl Driver {
         // Consume exactly once, after resolving the base and constraint. Router
         // remains the sole authority for gain, gap, resistance, drag and crossing.
         self.input_time = pending.time;
-        self.input_report = pending.report;
+
         self.adapter.inbound(pending.peer, pending.message);
         self.outputs(pending.source);
         if let Some((source, time, arrived, lossy)) = pending.arrival {
             self.record_jitter(pending.peer, source, time, arrived, lossy);
         }
         self.input_time = None;
-        self.input_report = None;
     }
 }

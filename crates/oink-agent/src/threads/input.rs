@@ -16,34 +16,16 @@ pub use crate::streams::input::wire::PeerAdmission;
 use oink_foundation::{DeviceId, snapshot::Snapshot};
 use oink_network::link::{DatagramRecv, DatagramSend, RecvStream, SendStream, StreamId};
 use oink_protocol::frame::StreamCode;
-use oink_routing::{DndEvent, GameMode, Os, RoutingSettings};
+use oink_routing::{GameMode, Os, RoutingSettings};
 use std::sync::Arc;
 
-/// What admits a local password transaction into the injection FIFO.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalUnlockAdmission {
-    /// Pointer entry: still the focus holder of this FocusEnter epoch.
-    Focus(u64),
-    /// Sync unlock: focus-independent; the confirmed source must stay attached.
-    Sync(DeviceId),
-}
 /// Ordinary thread (the input module's task) → input thread. Small and of fixed size;
 /// the queue is bounded and `InputThread::send` never blocks.
 #[derive(Debug)]
 pub enum InputCommand {
     #[cfg(debug_assertions)]
-    DndWatchdogSnapshotForTest(std::sync::mpsc::SyncSender<String>),
-    PrepareUpdate {
-        generation: u64,
-        reply:
-            std::sync::mpsc::SyncSender<Result<Arc<std::sync::atomic::AtomicU8>, Vec<oink_update::barrier::Blocker>>>,
-    },
-    CommitUpdate {
-        generation: u64,
-    },
-    AbortUpdate {
-        generation: u64,
-    },
+    FlushForTest(std::sync::mpsc::SyncSender<()>),
+
     /// Local owner pause: detach capture and injection; keep only the native resume hotkey.
     Paused(bool),
     ApplyOwnerPreferences {
@@ -84,26 +66,6 @@ pub enum InputCommand {
     PeerAdmission(PeerAdmission),
     RetirePeer(oink_foundation::session::Boot),
     SessionLocked(Option<bool>),
-    LocalUnlock {
-        admission: LocalUnlockAdmission,
-        job: crate::auto_unlock::typing::Job,
-    },
-    /// Sync unlock initiator: this device's user just unlocked it.
-    SyncUnlockBroadcast {
-        epoch: u64,
-    },
-    /// Sync unlock target: challenge `source` on its current I0 session.
-    SyncUnlockQuery {
-        source: DeviceId,
-        reply: std::sync::mpsc::SyncSender<crate::auto_unlock::sync::SourceAnswer>,
-    },
-    UnlockReplyReady {
-        peer: DeviceId,
-        stream: StreamId,
-        epoch: u64,
-        unlocked: bool,
-    },
-    /// Keep the cursor trail lit (mini-game).
     /// Ordinary observer snapshots of local platform preferences.
     LocalFeel(oink_foundation::input::FeelProfile),
     LocalDisplays(Vec<oink_foundation::display::DisplayInfo>),
@@ -119,7 +81,7 @@ pub enum InputCommand {
     PointerSample {
         /// Focus scope read before sampling; never relabel queued evidence at consumption.
         scope: Option<(u64, DeviceId)>,
-        application: Option<crate::diagnostics::capture::Application>,
+
         sample: Option<oink_input::pointer_capture::CaptureSample>,
         hidden: bool,
     },
@@ -159,48 +121,6 @@ pub enum InputCommand {
     InboundGone {
         peer: DeviceId,
         stream: StreamId,
-    },
-    /// Result of a drag-and-drop system call from the main thread.
-    DndEvent(DndEvent),
-    DndPrepared(oink_routing::DndCmd),
-    DndContentDemand {
-        peer: DeviceId,
-        offer: oink_foundation::content::OfferId,
-        holder: oink_foundation::content::Holder,
-        commit: bool,
-        diagnostic: oink_foundation::drag_trace::Context,
-        reply: tokio::sync::oneshot::Sender<bool>,
-    },
-    DndDeliveryReceipt {
-        peer: DeviceId,
-        delivery: oink_foundation::content::DeliveryId,
-        success: bool,
-        reply: tokio::sync::oneshot::Sender<bool>,
-    },
-    DndAvailable(bool),
-    DndItems {
-        incomplete: bool,
-        peer: DeviceId,
-        stream: StreamId,
-        notice: oink_routing::dnd::DragNotice,
-    },
-    DndRefused {
-        peer: DeviceId,
-        stream: StreamId,
-        key: oink_routing::dnd::DragKey,
-        revision: u64,
-    },
-    /// Large drag content/preview completed on an ordinary task.
-    PeerMessage {
-        peer: DeviceId,
-        stream: StreamId,
-        message: oink_routing::Packet,
-    },
-    /// Ordinary DnD task sends a small I0 control/result on the exact current writer.
-    SendMessage {
-        peer: DeviceId,
-        stream: StreamId,
-        message: oink_protocol::v1::Message,
     },
     Stop,
 }
@@ -265,7 +185,7 @@ impl InputNotices {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeerInput {
     pub peer: DeviceId,
-    /// Exact stream identities for ordinary drag work and attachment assembly.
+    /// Exact stream identities for input session validation.
     pub inbound: Option<StreamId>,
     pub outbound: Option<StreamId>,
     /// Number of the fixed five opening records consumed, and detach barrier state.
@@ -311,11 +231,6 @@ pub struct InputStatus {
     pub screen_local_input: bool,
     pub game_status: Option<oink_routing::GameModeStatus>,
     pub pointer_focus: bool,
-    /// Any drag phase, including probing and release/handoff. File Provider may start
-    /// a new local drag only when this is false and focus is local.
-    pub dnd_active: bool,
-    /// Exact host still holding Left, used to revoke asynchronous URL preparation.
-    pub dnd_host_pending: Option<(oink_foundation::content::ClipId, u64)>,
     pub paused: bool,
     /// This device's own pause (user, remote request, emergency, backlog) as this
     /// thread applied it. Every pause decision is applied here before it is
@@ -373,11 +288,9 @@ pub type OwnerApplyReply =
     std::sync::mpsc::SyncSender<Result<OwnerInputApplied, oink_protocol::v1::dto::ControlFailure>>;
 pub use faults::ResourceFaults;
 mod commands;
-mod drag;
 mod driver;
 pub(crate) mod faults;
 mod rate_budget;
-mod trail;
 
 struct Shared {
     commands: commands::Commands,
@@ -395,9 +308,6 @@ struct Shared {
 /// Handle to the native capture thread. Commands and snapshot reads never take the
 /// router's ownership away from that thread.
 pub struct InputThread {
-    source_start: oink_clipboard::dnd::SourceStart,
-    #[cfg(debug_assertions)]
-    source_motion_for_test: Arc<std::sync::atomic::AtomicU64>,
     shared: Arc<Shared>,
     backend: Arc<dyn oink_input::InputBackend>,
     inject_scheduler: Arc<Snapshot<oink_network::link::SchedulerStatus>>,
@@ -427,9 +337,6 @@ impl InputThread {
         main: crate::threads::MainSender,
     ) -> std::io::Result<(Self, InputNotices)> {
         let local = boot.device_id;
-        let source_start = inject.source_start();
-        #[cfg(debug_assertions)]
-        let source_motion_for_test = inject.source_motion_counter_for_test();
         let backend = inject.backend();
         let inject_scheduler = inject.scheduler_snapshot();
         let inject_failures = inject.failure_counter();
@@ -455,9 +362,6 @@ impl InputThread {
         backend.start_loop(Box::new(owner)).map_err(std::io::Error::other)?;
         Ok((
             Self {
-                source_start,
-                #[cfg(debug_assertions)]
-                source_motion_for_test,
                 shared,
                 backend,
                 inject_scheduler,
@@ -474,9 +378,6 @@ impl InputThread {
         self.shared.commands.push(command);
         self.wake()();
     }
-    pub(crate) fn source_start(&self) -> oink_clipboard::dnd::SourceStart {
-        self.source_start.clone()
-    }
     /// Drained by the ordinary input-module task, at most once per five seconds.
     pub(crate) fn report_command_rejections(&self) {
         let count = self.shared.commands.take_rejected();
@@ -484,6 +385,7 @@ impl InputThread {
             tracing::warn!(count, "input commands rejected at bounded admission");
         }
     }
+    #[cfg(test)]
     pub(crate) async fn status_changed(&self) {
         self.shared.status_changed.notified().await;
     }
@@ -510,7 +412,7 @@ impl InputThread {
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn flush_commands_for_test(&self) {
         let (reply, result) = std::sync::mpsc::sync_channel(1);
-        self.send(InputCommand::DndWatchdogSnapshotForTest(reply));
+        self.send(InputCommand::FlushForTest(reply));
         result
             .recv_timeout(std::time::Duration::from_secs(3))
             .expect("native owner consumed its queue");
@@ -518,35 +420,6 @@ impl InputThread {
     #[cfg(test)]
     pub(crate) fn input_safety_for_test(&self) -> oink_input::session_gate::InputSafety {
         self.backend.input_safety()
-    }
-    #[cfg(all(test, debug_assertions, target_os = "macos"))]
-    pub(crate) fn pending_drag_for_test(&self, id: oink_foundation::content::ClipId, epoch: u64) {
-        let mut status = (*self.status()).clone();
-        status.dnd_host_pending = Some((id, epoch));
-        self.shared.status.publish(status);
-    }
-
-    /// Only a failing watchdog asks the owner for its full DND state. A stalled
-    /// owner must not stall the watchdog as well; the published status remains
-    /// available even when this bounded query cannot be answered.
-    #[cfg(debug_assertions)]
-    pub(crate) fn dnd_watchdog_snapshot_for_test(&self) -> String {
-        let (reply, receive) = std::sync::mpsc::sync_channel(1);
-        self.send(InputCommand::DndWatchdogSnapshotForTest(reply));
-        receive
-            .recv_timeout(std::time::Duration::from_millis(50))
-            .unwrap_or_else(|error| {
-                format!(
-                    "router_dnd unavailable: {error}; owner stopped={}",
-                    self.shared.stopped.load(std::sync::atomic::Ordering::Acquire)
-                )
-            })
-    }
-
-    /// Observe receipt of discarded motion while a test holds native source press.
-    #[cfg(debug_assertions)]
-    pub fn source_motion_discarded_for_test(&self) -> u64 {
-        self.source_motion_for_test.load(std::sync::atomic::Ordering::Acquire) & !(1 << 63)
     }
     pub fn touchpad_contacts(&self) -> Option<u8> {
         self.backend.touchpad_contacts()

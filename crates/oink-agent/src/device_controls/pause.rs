@@ -181,7 +181,6 @@ impl crate::node::Node {
             .recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|_| dto::ControlFailure::OutcomeUnknown)??;
         // The owner gate serializes user controls and emergency publication.
-        let paused = candidate.paused();
         self.consume_local_emergency();
         {
             let mut state = lock(&self.inner.controls);
@@ -190,12 +189,7 @@ impl crate::node::Node {
             }
             state.pause = candidate;
         }
-        if let Some(clip) = self.clipboard() {
-            clip.set_paused(paused);
-        }
-        if let Some(diagnostics) = self.inner.diagnostics.get() {
-            diagnostics.recorder.set_suspended(paused);
-        }
+
         self.publish_owner_preferences()?;
         self.emit(crate::api::ApiEvent::Pause(self.pause_status()));
         self.refresh_device_cards();

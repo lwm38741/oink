@@ -605,9 +605,7 @@ impl ForwardTable {
                     sent |= destination.packets.post(&bytes[..len]).is_ok();
                 }
             }
-            if speaker && sent && !packet.silent && !packet.sleep {
-                crate::usage_days::mark(crate::usage_days::Feature::Speaker);
-            }
+            if speaker && sent && !packet.silent && !packet.sleep {}
             sent
         })
     }
@@ -1035,9 +1033,7 @@ impl MediaReader {
                     }
                     if !silent {
                         self.activity_pending.store(true, Ordering::Release);
-                        if self.kind == MediaKind::Speaker {
-                            crate::usage_days::mark(crate::usage_days::Feature::Speaker);
-                        }
+                        if self.kind == MediaKind::Speaker {}
                     }
                     let mut packet = oink_audio::sink::Packet {
                         burst,
@@ -1340,24 +1336,18 @@ mod direct_media_tests {
         output.set_packet_writer(write);
         for sequence in 1..=100 {
             let now = Instant::now();
-            let sent = crate::usage_days::captured(|| {
-                encoder.supply(
-                    &[0.1; 240],
-                    oink_audio::source::Stamp {
-                        first_sample_at: None,
-                        callback_at: Some(now),
-                        delivered_at: now,
-                        source_frame_position: None,
-                        discontinuity: false,
-                    },
-                )
-            });
-            assert_eq!(sent, [crate::usage_days::Feature::Speaker]);
+            encoder.supply(
+                &[0.1; 240],
+                oink_audio::source::Stamp {
+                    first_sample_at: None,
+                    callback_at: Some(now),
+                    delivered_at: now,
+                    source_frame_position: None,
+                    discontinuity: false,
+                },
+            );
             assert!(output.try_recv().is_none(), "ordinary packet handoff stays empty");
-            let mut result = None;
-            let played = crate::usage_days::captured(|| result = Some(read()));
-            assert_eq!(played, [crate::usage_days::Feature::Speaker]);
-            let (playing, received) = result.unwrap();
+            let (playing, received) = read();
             assert!(playing);
             let received = received.unwrap();
             assert_eq!(received.sequence, sequence);

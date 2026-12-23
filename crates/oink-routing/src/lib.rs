@@ -9,13 +9,11 @@
 //! - [`RouterConfig`] / [`RoutingSettings`]：本机身份与用户设置；
 //! - [`hotkey`]：全局快捷键的解析与识别。
 
-pub mod circle;
 pub mod config;
 pub mod contacts;
 pub mod control;
 pub mod damping;
 pub mod display_layout;
-pub mod dnd;
 pub mod hotkey;
 pub mod input;
 pub mod layout;
@@ -29,8 +27,8 @@ pub use hotkey::{Chord, ChordError, HotkeyBinding, Hotkeys, Mods};
 pub use layout::{LayoutQuery, ScreenId, ScreenPos, StepResult};
 pub use router::keyboard::{KEYBOARD_RELEASE_HOLD_US, KEYBOARD_RELEASE_KEYS};
 pub use router::{
-    Delivery, DndCmd, DndEvent, DndIntegrity, DndPreparation, DndSourceEffect, DndTarget, FocusInfo, FocusLockError,
-    GameMode, GameModeStatus, GroupFocusStatus, Micros, Output, PointerCaptureObservation, Router, StatusEvent,
+    Delivery, FocusInfo, FocusLockError, GameMode, GameModeStatus, GroupFocusStatus, Micros, Output,
+    PointerCaptureObservation, Router, StatusEvent,
 };
 pub use simple_layout::{SimpleLayout, SimpleScreen};
 
@@ -39,7 +37,6 @@ pub use simple_layout::{SimpleLayout, SimpleScreen};
 pub enum Packet {
     Input(input::InputMsg),
     Control(control::ControlMsg),
-    Dnd(dnd::DndMsg),
     TimedInput {
         time: oink_foundation::input::CaptureTime,
         input: input::InputMsg,

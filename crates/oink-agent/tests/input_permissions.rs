@@ -244,10 +244,9 @@ async fn start(name: &str, port: u16, input: Arc<dyn InputBackend>) -> Node {
         input,
         displays: vec![display(name)],
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: false,
-        cursor_trail: false,
+        native_surfaces: false,
     })
     .await
     .unwrap()
@@ -414,7 +413,13 @@ async fn missing_permissions_block_then_recover_without_restart_scenario() {
     let delta = Point::new(a_rect.right() - b_rect.x, a_rect.y - b_rect.y);
     let node = bn.clone();
     let bid = bn.id();
-    tokio::task::spawn_blocking(move || node.move_device(bid.into(), delta))
+    let (origin, scale) = current.device_transform(bid).unwrap();
+    let placement = oink_agent::api::Placement {
+        device: bid.into(),
+        origin: Point::new(origin.x + delta.x, origin.y + delta.y),
+        scale,
+    };
+    tokio::task::spawn_blocking(move || node.save_layout(vec![placement]))
         .await
         .unwrap()
         .unwrap();

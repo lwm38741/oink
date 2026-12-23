@@ -15,7 +15,7 @@ mod dpi;
 mod edid;
 mod enumerate;
 mod visibility;
-mod wallpaper;
+
 mod watch;
 
 use std::sync::{Arc, Mutex};
@@ -94,9 +94,6 @@ impl DisplayBackend for WinDisplay {
             Some(root) => visibility::acknowledge(root, keys),
             None => Ok(()),
         }
-    }
-    fn wallpapers(&self) -> Option<Vec<crate::wallpaper::DisplayWallpaper>> {
-        wallpaper::read_all()
     }
 
     fn active_displays(&self) -> Result<Vec<DisplayInfo>, DisplayError> {

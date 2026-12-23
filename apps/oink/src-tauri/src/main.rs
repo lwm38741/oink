@@ -2,20 +2,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 fn main() -> std::process::ExitCode {
-    oink_agent::telemetry::fatal_boundary(run)
-}
-
-fn run() -> std::process::ExitCode {
     if let Err(error) = oink_foundation::process::initialize_priority() {
-        eprintln!("Oink process priority initialization failed: {error}");
+        eprintln!("KVM Lite process priority initialization failed: {error}");
         return std::process::ExitCode::FAILURE;
     }
     #[cfg(windows)]
     if let Some(code) = oink_agent::dispatch_raw_clip_guard() {
-        return code;
-    }
-    #[cfg(windows)]
-    if let Some(code) = oink_agent::paste_file::dispatch_shell_args() {
         return code;
     }
     // Backend/maintenance roles finish before any interactive shell is created.
@@ -41,7 +33,7 @@ fn run() -> std::process::ExitCode {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        eprintln!("Oink 界面只支持 macOS 与 Windows");
+        eprintln!("KVM Lite 界面只支持 macOS 与 Windows");
         std::process::ExitCode::FAILURE
     }
 }

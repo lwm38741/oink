@@ -3,11 +3,7 @@
 //! Shared types define the contracts between modules; changes must remain consistent
 //! across their producers and consumers.
 
-pub mod clipboard;
-pub mod clipboard_dedupe;
-pub mod clipboard_marker;
 pub mod contacts;
-pub mod content;
 pub mod display;
 pub mod dnd;
 pub mod drag_trace;

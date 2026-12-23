@@ -190,7 +190,7 @@ pub(super) struct Backend {
     windows: Vec<Window>,
 }
 impl Backend {
-    pub(super) fn new(_health: std::sync::Arc<crate::diagnostics::Health>) -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         // SAFETY: Only this renderer thread changes DPI context; layout bounds
         // and native layered positions are both PMv2 physical pixels.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };

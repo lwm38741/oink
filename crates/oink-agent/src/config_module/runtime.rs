@@ -27,8 +27,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, watch};
-#[path = "runtime_diagnostics.rs"]
-mod diagnostics;
+
 #[path = "pairing_api.rs"]
 mod pairing_api;
 #[path = "recovery.rs"]
@@ -68,7 +67,6 @@ fn stopped() -> ApiError {
     ApiError::NetworkStopped
 }
 pub(super) struct Shared {
-    pub source_grants: Option<oink_clipboard::content::grants::SourceGrants>,
     pub members: Snapshot<MemberTable>,
     pub applied: Snapshot<AppliedState>,
     pub displays: Snapshot<LocalDisplays>,
@@ -78,7 +76,7 @@ pub(super) struct Shared {
     pub migration: Snapshot<Option<api::GroupMigrationStatus>>,
     pub addresses: Snapshot<Vec<std::net::IpAddr>>,
     pub diagnostic: Snapshot<serde_json::Value>,
-    pub diagnostic_layout: Snapshot<Option<crate::diagnostics::layout::Inputs>>,
+
     pub local_facts: Snapshot<dto::DeviceFacts>,
     subscribers: Mutex<Vec<mpsc::UnboundedSender<ConfigChange>>>,
     pub stopped: watch::Sender<bool>,
@@ -274,9 +272,6 @@ pub(super) struct Owner {
     discovery: Option<Arc<Discovery>>,
     advert: watch::Sender<Advert>,
     sleeping: bool,
-    pub(super) layout_sink: Option<crate::diagnostics::layout::Sink>,
-    router_compilation: Option<crate::diagnostics::layout::RouterCompilation>,
-    diagnostic_emitted: Option<crate::diagnostics::layout::Inputs>,
 }
 impl ConfigModule {
     pub(super) fn call<R: Send + 'static>(
@@ -434,25 +429,7 @@ impl Owner {
             emergency: false,
         };
         let (stopped, _) = watch::channel(false);
-        // Authority comes directly from the verified signed roster, including
-        // membership incarnation. Obsolete journal layouts reset their authority
-        // in load; unreadable/inconsistent journals still disable cloud access
-        // without preventing group startup or ordinary text clipboard sharing.
-        let source_grants = match oink_clipboard::content::grants::SourceGrants::load(
-            &deps.data_dir.join("source-file-links"),
-            state.roster().members().map(|m| (m.device, m.add)),
-        ) {
-            Ok(grants) => Some(grants),
-            Err(_) => {
-                tracing::warn!(
-                    reason = "source_links_unavailable",
-                    "persistent source files unavailable"
-                );
-                None
-            }
-        };
         let shared = Arc::new(Shared {
-            source_grants,
             members: Snapshot::default(),
             applied: Snapshot::new(applied),
             displays: Snapshot::new(LocalDisplays {
@@ -480,7 +457,7 @@ impl Owner {
             migration: Snapshot::new(None),
             addresses: Snapshot::default(),
             diagnostic: Snapshot::new(serde_json::Value::Null),
-            diagnostic_layout: Snapshot::new(None),
+
             local_facts: Snapshot::new(local.value().clone()),
             subscribers: Mutex::new(vec![]),
             stopped,
@@ -564,9 +541,6 @@ impl Owner {
             discovery: None,
             advert,
             sleeping: false,
-            layout_sink: None,
-            router_compilation: None,
-            diagnostic_emitted: None,
         };
         owner
             .application
@@ -1531,17 +1505,7 @@ impl Owner {
             | Message::ConfigMergeReceipt(_)
             | Message::ConfigPairDecisionQuery(_)
             | Message::ConfigPairDecisionReply(_) => self.recovery_message(id, peer, message)?,
-            Message::ControlPowerState(value) => {
-                if !self.sessions[&id].ready || !self.state.roster().contains(peer.device_id) {
-                    return Err(v1::ErrorCode::NotReady.into());
-                }
-                self.shared.emit(ConfigChange::PowerState {
-                    group: self.shared.applied.load().group,
-                    boot: peer,
-                    received: Instant::now(),
-                    value,
-                });
-            }
+
             Message::ConfigSetLocalOption(_)
             | Message::ConfigLocalEditResult(_)
             | Message::ConfigSetExitVolume(_)

@@ -1,6 +1,4 @@
 //! Test-only implementations and codec conformance helpers.
-#[cfg(feature = "clipboard")]
-pub mod clipboard;
 #[cfg(feature = "input")]
 pub mod input;
 #[cfg(feature = "protocol")]

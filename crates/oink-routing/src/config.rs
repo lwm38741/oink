@@ -47,8 +47,7 @@ impl Os {
 pub enum ButtonHandoff {
     /// 不移交：通往其他设备的边在按钮抬起前表现为墙。按钮的抬起一定回到按下它的那台设备。
     Block,
-    /// 照常移交（按钮仍按「按下时的目标即抬起时的目标」处理，不会卡住；
-    /// 但跨设备拖放要等剪贴板模块支持，目前拖到另一台设备上不会带着内容）。
+    /// 移交指针；按钮抬起仍由按下时的设备接收，不传送拖放内容。
     Allow,
 }
 
@@ -118,20 +117,10 @@ pub struct RoutingSettings {
     pub return_pointer_on_display_sleep: bool,
     /// Respond to group user activity by waking displays.
     pub wake_displays_on_input: bool,
-    /// Enable drag handoffs between devices; enabled by default.
-    pub dnd: bool,
-    /// 拖放推边距离占离开屏幕对角线的比例（本机点 / 像素）。
-    pub dnd_push_fraction: f64,
     /// Length on each adjacent edge reserved for an active corner, in physical screen diagonals.
     pub edge_resistance_corner_fraction: f64,
     /// Platform damping profile and optional manual edge segments.
     pub damping: crate::damping::DampingConfig,
-    /// Show a cursor trail after a quick circle gesture; enabled by default.
-    /// Runtime projection of the local owner preference.
-    #[serde(skip)]
-    pub cursor_trail: bool,
-    #[serde(skip)]
-    pub cursor_trail_duration_ms: u32,
     #[serde(skip)]
     pub event_frequency: oink_display::layout::EventFrequency,
 }
@@ -164,12 +153,8 @@ impl Default for RoutingSettings {
             game_mode_preference: crate::GameMode::Auto,
             return_pointer_on_display_sleep: true,
             wake_displays_on_input: true,
-            dnd: true,
-            dnd_push_fraction: 0.024,
             edge_resistance_corner_fraction: 0.005,
             damping: Default::default(),
-            cursor_trail: true,
-            cursor_trail_duration_ms: oink_display::layout::DEFAULT_CURSOR_TRAIL_DURATION_MS,
             event_frequency: oink_display::layout::EventFrequency::default(),
         }
     }

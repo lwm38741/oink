@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use oink_foundation::{Point, Size};
 use serde::de::DeserializeOwned;
 
 use crate::api::*;
@@ -183,14 +182,7 @@ impl RemoteApi {
         conn.reader.get_mut().write_all(line.as_bytes()).map_err(lost)?;
         zeroize::Zeroize::zeroize(&mut *line);
         let mut out = String::new();
-        if conn.reader.read_line(&mut out).map_err(|error| {
-            if matches!(env.call, Some(Request::ExportDiagnostics { .. })) {
-                unavailable(crate::ipc::diagnostics_read_error(error))
-            } else {
-                lost(error)
-            }
-        })? == 0
-        {
+        if conn.reader.read_line(&mut out).map_err(lost)? == 0 {
             return Err(unavailable("服务进程断开了连接"));
         }
         serde_json::from_str(&out).map_err(|e| ApiError::Internal {
@@ -427,34 +419,6 @@ impl RemoteApi {
 }
 
 impl AgentApi for RemoteApi {
-    fn auto_unlock_status(&self) -> ApiResult<crate::auto_unlock::Status> {
-        self.call(Request::AutoUnlockStatus)
-    }
-    fn save_auto_unlock(&self, password: crate::auto_unlock::Password) -> ApiResult<()> {
-        self.call(Request::SaveAutoUnlock { password })
-    }
-    fn disable_auto_unlock(&self) -> ApiResult<()> {
-        self.call(Request::DisableAutoUnlock)
-    }
-
-    fn layout_profile_command(&self, command: crate::layout_profiles::types::Command) -> ApiResult<serde_json::Value> {
-        use crate::layout_profiles::types::Command;
-        self.call(match command {
-            Command::Query => Request::LayoutProfiles,
-            Command::Create(v) => Request::CreateLayoutProfile(v),
-            Command::Rename(v) => Request::RenameLayoutProfile(v),
-            Command::Delete(v) => Request::DeleteLayoutProfile(v),
-            Command::Load(v) => Request::LoadLayoutProfile(v),
-            Command::Operation(v) => Request::LayoutProfileOperation(v),
-            Command::Setting(v) => Request::SetSyncSystemArrangement(v),
-            Command::HiddenDisplaySetting(v) => Request::SetDisableHiddenDisplays(v),
-            Command::Preview(v) => Request::PreviewSystemArrangement(v),
-            Command::Commit(v) => Request::CommitArrangement(v),
-            Command::Reset(v) => Request::ResetArrangement(v),
-            Command::Replay(v) => Request::ReplayArrangement(v),
-        })
-    }
-
     fn device_cards(&self) -> ApiResult<crate::device_cards::DeviceCardsView> {
         self.call(Request::DeviceCards)
     }
@@ -630,15 +594,7 @@ impl AgentApi for RemoteApi {
     fn ack_pairing_event(&self, event_id: crate::device_cards::DecimalU64) -> ApiResult<()> {
         self.call(Request::AckPairingEvent { event_id })
     }
-    fn blocked_devices(&self) -> ApiResult<crate::device_cards::BlockedDevicesSnapshot> {
-        self.call(Request::BlockedDevices)
-    }
-    fn block(&self, operation_id: String, device: DeviceKey) -> ApiResult<crate::device_cards::BlockReply> {
-        self.call(Request::Block { operation_id, device })
-    }
-    fn unblock(&self, operation_id: String, device: DeviceKey) -> ApiResult<crate::device_cards::BlockReply> {
-        self.call(Request::Unblock { operation_id, device })
-    }
+
     fn notify(&self, notification: Notification) -> ApiResult<Option<NotificationReceipt>> {
         self.call(Request::Notify { notification })
     }
@@ -728,78 +684,11 @@ impl AgentApi for RemoteApi {
     fn save_layout(&self, placements: Vec<Placement>) -> ApiResult<Layout> {
         self.call(Request::SaveLayout { placements })
     }
-    fn set_screen_remote_gain(&self, screen: ScreenKey, gain: f64) -> ApiResult<()> {
-        self.call(Request::SetScreenRemoteGain { screen, gain })
-    }
 
-    fn set_screen_gain(&self, screen: ScreenKey, gain: f64) -> ApiResult<()> {
-        self.call(Request::SetScreenGain { screen, gain })
-    }
     fn set_screen_hidden(&self, screen: ScreenKey, hidden: bool) -> ApiResult<()> {
         self.call(Request::SetScreenHidden { screen, hidden })
     }
-    fn wallpapers(&self, refresh: bool) -> ApiResult<Vec<crate::api::ScreenWallpaper>> {
-        self.call(Request::Wallpapers { refresh })
-    }
-    fn preview_layout_projection(
-        &self,
-        gesture: u64,
-        placements: Vec<Placement>,
-        affected: Vec<ScreenKey>,
-        ended: bool,
-        arrangement: Option<Box<crate::layout_profiles::types::ArrangementSnapshot>>,
-    ) -> ApiResult<()> {
-        self.call(Request::PreviewLayoutProjection {
-            gesture,
-            placements,
-            affected,
-            ended,
-            arrangement,
-        })
-    }
-    fn preview_move_screen(&self, screen: ScreenKey, origin: Point) -> ApiResult<Option<LayoutGeometry>> {
-        self.call(Request::PreviewMoveScreen { screen, origin })
-    }
-    fn preview_move_device(&self, device: DeviceKey, delta: Point) -> ApiResult<Option<LayoutGeometry>> {
-        self.call(Request::PreviewMoveDevice { device, delta })
-    }
-    fn move_screen(&self, screen: ScreenKey, origin: Point) -> ApiResult<Layout> {
-        self.call(Request::MoveScreen { screen, origin })
-    }
-    fn move_device(&self, device: DeviceKey, delta: Point) -> ApiResult<Layout> {
-        self.call(Request::MoveDevice { device, delta })
-    }
-    fn set_screen_size(&self, screen: ScreenKey, size: Size) -> ApiResult<Layout> {
-        self.call(Request::SetScreenSize { screen, size })
-    }
 
-    fn submit_crash_capsule(
-        &self,
-        generation: u64,
-        crash: oink_telemetry::SafeCrash,
-        collected_at: u64,
-    ) -> ApiResult<()> {
-        self.call(Request::SubmitCrashCapsule {
-            generation,
-            crash: Box::new(crash),
-            collected_at,
-        })
-    }
-    fn report_status(&self) -> ApiResult<crate::telemetry::ReportStatus> {
-        self.call(Request::ReportStatus)
-    }
-    fn set_report_consent(
-        &self,
-        expected_generation: u64,
-        choice: oink_telemetry::Choice,
-        policy_version: u16,
-    ) -> ApiResult<()> {
-        self.call(Request::SetReportConsent {
-            expected_generation,
-            choice,
-            policy_version,
-        })
-    }
     fn record_mouse_shortcut(&self, token: String, active: bool) -> ApiResult<()> {
         self.call(Request::RecordMouseShortcut { token, active })
     }
@@ -809,81 +698,12 @@ impl AgentApi for RemoteApi {
     fn set_input_settings(&self, settings: PreferencePatch<InputSettings>) -> ApiResult<()> {
         self.call(Request::SetInputSettings { settings })
     }
-    fn cache_usage(&self, device: Option<DeviceKey>) -> ApiResult<Vec<CacheDevice>> {
-        self.call(Request::CacheUsage { device })
-    }
-    fn clear_cache(&self, device: Option<DeviceKey>) -> ApiResult<CacheDeviceClear> {
-        self.call(Request::ClearCache { device })
-    }
-    fn received_files_usage(&self) -> ApiResult<ReceivedFilesUsage> {
-        self.call(Request::ReceivedFilesUsage)
-    }
-    fn set_received_files_cleanup(&self, cleanup: ReceivedFilesCleanup) -> ApiResult<()> {
-        self.call(Request::SetReceivedFilesCleanup { cleanup })
-    }
-    fn open_received_files(&self) -> ApiResult<()> {
-        self.call(Request::OpenReceivedFiles)
-    }
-    fn clipboard_settings(&self) -> ApiResult<ClipboardSettings> {
-        self.call(Request::ClipboardSettings)
-    }
-    fn set_clipboard_settings(&self, settings: PreferencePatch<ClipboardSettings>) -> ApiResult<()> {
-        self.call(Request::SetClipboardSettings { settings })
-    }
-    fn clipboard_activity(&self) -> ApiResult<Vec<ClipActivity>> {
-        self.call(Request::ClipboardActivity)
-    }
-    fn clipboard_transfer(&self) -> ApiResult<Option<FileTransferStatus>> {
-        self.call(Request::ClipboardTransfer)
-    }
-    fn fetch_clipboard_files(&self) -> ApiResult<()> {
-        self.call(Request::FetchClipboardFiles)
-    }
-    fn cancel_clipboard_files(&self) -> ApiResult<()> {
-        self.call(Request::CancelClipboardFiles)
-    }
-    fn file_provider_status(&self) -> ApiResult<FileProviderStatus> {
-        self.call(Request::FileProviderStatus)
-    }
-    fn open_file_provider_enable(&self) -> ApiResult<()> {
-        self.call(Request::OpenFileProviderEnable)
-    }
-    fn file_provider_placeholder_pool(&self) -> ApiResult<FileProviderPlaceholderStatus> {
-        self.call(Request::FileProviderPlaceholderPool)
-    }
-    fn set_file_provider_placeholder_pool(&self, enabled: bool) -> ApiResult<()> {
-        self.call(Request::SetFileProviderPlaceholderPool { enabled })
-    }
 
-    fn update_status(&self) -> ApiResult<UpdateStatus> {
-        self.call(Request::QueryUpdateStatus)
-    }
-    fn update_command(&self, command: UpdateCommand) -> ApiResult<UpdateStatus> {
-        self.call(Request::Update { command })
-    }
-    fn audio_quality(&self) -> ApiResult<AudioQuality> {
-        self.call(Request::AudioQuality)
-    }
-    fn connection_quality(&self) -> ApiResult<ConnectionQuality> {
-        self.call(Request::ConnectionQuality)
-    }
     fn status(&self) -> ApiResult<StatusView> {
         self.call(Request::Status)
     }
     fn logs(&self, after: Option<u64>, limit: u32) -> ApiResult<Vec<LogLine>> {
         self.call(Request::Logs { after, limit })
-    }
-    fn export_diagnostics_range(&self, last_minutes: Option<u32>) -> ApiResult<DiagnosticsBundle> {
-        self.call(Request::ExportDiagnostics { last_minutes })
-    }
-    fn diagnostics_folder(&self) -> ApiResult<String> {
-        self.call(Request::DiagnosticsFolder)
-    }
-    fn diagnostics_status(&self) -> ApiResult<DiagnosticRecorderStatus> {
-        self.call(Request::DiagnosticsStatus)
-    }
-    fn set_diagnostics_enabled(&self, enabled: bool) -> ApiResult<()> {
-        self.call(Request::SetDiagnosticsEnabled { enabled })
     }
 
     fn permissions(&self) -> ApiResult<Vec<PermissionItem>> {
@@ -895,9 +715,7 @@ impl AgentApi for RemoteApi {
     fn open_permission_settings(&self, kind: PermissionKind) -> ApiResult<()> {
         self.call(Request::OpenPermissionSettings { kind })
     }
-    fn complete_onboarding(&self) -> ApiResult<()> {
-        self.call(Request::CompleteOnboarding)
-    }
+
     fn launch_at_login_status(&self) -> ApiResult<LaunchAtLoginStatus> {
         self.call(Request::LaunchAtLoginStatus)
     }

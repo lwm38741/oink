@@ -12,7 +12,7 @@
 
 mod arrangement;
 mod info;
-mod wallpaper;
+
 mod watch;
 
 use std::sync::Mutex;
@@ -58,15 +58,6 @@ impl DisplayBackend for MacDisplays {
             Some(existing) => existing.add_handler(on_change),
             None => *w = Some(watch::Watcher::start(on_change)?),
         }
-        Ok(())
-    }
-
-    fn wallpapers(&self) -> Option<Vec<crate::wallpaper::DisplayWallpaper>> {
-        wallpaper::read_all()
-    }
-
-    fn watch_wallpaper(&self, on_change: ChangeHandler) -> Result<(), DisplayError> {
-        wallpaper::watch_spaces(on_change);
         Ok(())
     }
 }

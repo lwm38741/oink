@@ -7,7 +7,7 @@ import { pointerVolume } from './volumeDetent';
 import type { Device } from './types';
 const native=vi.hoisted(()=>({invoke:vi.fn().mockResolvedValue(undefined)}));
 vi.mock('@tauri-apps/api/core',()=>({invoke:native.invoke,isTauri:()=>true}));
-const device:Device={id:'peer',name:'Peer',os:'mac',group:'self',ip:'',port:0,latency:null,lastSeen:null,cursor:'local',screen:'shared',mouse:'shared',keyboard:'shared',clipboard:'shared',gameMode:'off',
+const device:Device={id:'peer',name:'Peer',os:'mac',group:'self',ip:'',port:0,latency:null,lastSeen:null,cursor:'local',screen:'shared',mouse:'shared',keyboard:'shared',gameMode:'off',
   speaker:{mode:'forwarding',volume:99,muted:false},
   microphone:{mode:'source',volume:99,muted:false,permissionGranted:true,virtualReady:true,canSetVolume:true}};
 beforeAll(()=>{

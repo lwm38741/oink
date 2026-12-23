@@ -228,28 +228,6 @@ pub enum EventFrequency {
     Unlimited,
 }
 
-/// Local ribbon-point lifetime, in milliseconds.
-pub const DEFAULT_CURSOR_TRAIL_DURATION_MS: u32 = 270;
-pub const MIN_CURSOR_TRAIL_DURATION_MS: u32 = 100;
-pub const MAX_CURSOR_TRAIL_DURATION_MS: u32 = 60_000;
-
-pub fn default_cursor_trail_duration_ms() -> u32 {
-    DEFAULT_CURSOR_TRAIL_DURATION_MS
-}
-
-pub fn valid_cursor_trail_duration_ms(ms: u32) -> bool {
-    (MIN_CURSOR_TRAIL_DURATION_MS..=MAX_CURSOR_TRAIL_DURATION_MS).contains(&ms)
-}
-
-pub fn deserialize_cursor_trail_duration_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    let ms = u32::deserialize(d)?;
-    if valid_cursor_trail_duration_ms(ms) {
-        Ok(ms)
-    } else {
-        Err(serde::de::Error::custom("cursor trail duration must be 100–60000 ms"))
-    }
-}
-
 /// 传送门与墙的规则参数。单位 plane。
 ///
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

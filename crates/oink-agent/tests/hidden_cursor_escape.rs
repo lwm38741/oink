@@ -64,16 +64,14 @@ async fn hidden_native_movement_passes_without_injection_on_windows_and_macos() 
             input: input.clone(),
             displays,
             display_backend: None,
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: false,
-            cursor_trail: false,
+            native_surfaces: false,
         })
         .await
         .unwrap();
-        wait("editable layout", || {
-            node.layout_profile_command(oink_agent::layout_profiles::types::Command::Query)
-                .is_ok_and(|s| s["readiness"] == "ready")
+        wait("local displays reflected in the layout", || {
+            node.layout().0.screens.len() == 2
         })
         .await;
         request(

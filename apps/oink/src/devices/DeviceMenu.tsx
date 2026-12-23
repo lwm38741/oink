@@ -1,4 +1,4 @@
-import { microphoneMode } from './DeviceList';
+import { microphoneMode, microphoneState } from './DeviceList';
 import { tr } from '../i18n';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from 'react';
@@ -87,16 +87,6 @@ const ROWS: Array<{
                     return tr('共享');
                 }, get tip() { return tr('该设备的键盘可以控制其他设备'); } },
         ] },
-    { kind: 'clipboard', glyph: 'clipboard', get label() {
-            return tr('剪贴板');
-        }, options: [
-            { value: 'local', get label() {
-                    return tr('本地');
-                }, get tip() { return tr('不共享剪贴板'); } },
-            { value: 'shared', get label() {
-                    return tr('共享');
-                }, get tip() { return tr('共享剪贴板'); } },
-        ] },
     { kind: 'speaker', glyph: 'speaker', get label() {
             return tr('音频输出');
         }, options: [
@@ -122,15 +112,12 @@ const glyph = (name: GlyphName) => <span className="devmenu__glyph"><Glyph name=
 const PauseIcon = <Icon><path d="M7.4 5v10M12.6 5v10"/></Icon>;
 const PowerIcon = <Icon><path d="M10 3.2v6.3M6.1 5.6a6.2 6.2 0 1 0 7.8 0"/></Icon>;
 const LeaveIcon = <Icon><path d="M8.2 3.6H5.4a1.8 1.8 0 0 0-1.8 1.8v9.2a1.8 1.8 0 0 0 1.8 1.8h2.8M12.6 6.6 16 10l-3.4 3.4M16 10H8.4"/></Icon>;
-const BlockIcon = <Icon><circle cx="10" cy="10" r="6.6"/><path d="M5.3 5.3l9.4 9.4"/></Icon>;
 const UnlockIcon = <Icon><rect x="4.5" y="9" width="11" height="7.5" rx="2"/><path d="M7.2 9V6.6a2.8 2.8 0 0 1 5.5-.7"/></Icon>;
 const EyeOffIcon = <Icon><path d="M3 10s2.6-5 7-5 7 5 7 5-2.6 5-7 5-7-5-7-5Z"/><circle cx="10" cy="10" r="2.2"/><path d="M4 4l12 12"/></Icon>;
 export interface SideContextMenuProps {
     devices: Device[];
     /** Every screen, hidden ones included: a device's Hide/Show all screens reads them. */
     screens?: { id: string; device: string; name: string; hidden: boolean }[];
-    /** Canvas screen context: hide that one screen. */
-    onHideScreen: (id: string) => void;
     /** Device menu: hide all of its screens, or show them all again when any is hidden. */
     onScreensHidden: (deviceId: string, hidden: boolean) => void;
     screenEditPending?: boolean;
@@ -146,18 +133,16 @@ export interface SideContextMenuProps {
     onLeave: (id: string) => void;
     onEditAddress: (id: string) => void;
     onShowWindow: () => void;
-    onAbout: () => void;
     onQuit: () => void;
     onSpeaker: (id: string, a: SpeakerAction) => void;
     onAccept: (req: IncomingRequest) => void;
     onReject: (req: IncomingRequest) => void;
     onPair: (peer: Peer) => void;
-    onBlock: (peer: Peer) => void;
     onOpenChange?: (open: boolean, kind: Ctx['kind'] | null) => void;
     children: ReactNode;
     standalone?: boolean;
 }
-export function SideContextMenu({ devices, screens = [], onHideScreen, onScreensHidden, screenEditPending = false, editableScreenDevices: _editableScreenDevices, requests, nearby, onShare, onMicrophone, onGrantPermission, onGameMode, onPause, onLeave, onEditAddress, onShowWindow, onAbout, onQuit, onAccept, onReject, onPair, onBlock, onOpenChange, children, standalone = false }: SideContextMenuProps) {
+export function SideContextMenu({ devices, screens = [], onScreensHidden, screenEditPending = false, editableScreenDevices: _editableScreenDevices, requests, nearby, onShare, onMicrophone, onGrantPermission, onGameMode, onPause, onLeave, onEditAddress, onShowWindow, onQuit, onAccept, onReject, onPair, onOpenChange, children, standalone = false }: SideContextMenuProps) {
     const [ctx, setCtx] = useState<Ctx | null>(null);
     const [open, setOpenState] = useState(false);
     const ctxRef = useRef<Ctx | null>(null);
@@ -222,7 +207,7 @@ export function SideContextMenu({ devices, screens = [], onHideScreen, onScreens
                 </PermissionGate>
               </div>)}
               <div className="devmenu__row" data-stop="">
-                <span className="devmenu__label" data-tone={d.microphone?.mode==='source'?'accent':undefined} id={`devmenu-microphone-${d.id}`}>{glyph('microphone')}{tr('麦克风')}</span>
+                <span title={microphoneState(d)} className="devmenu__label" data-tone={d.microphone?.mode==='source'?'accent':undefined} id={`devmenu-microphone-${d.id}`}>{glyph('microphone')}{tr('麦克风')}</span>
                   <Segmented<string> size="sm" className="devmenu__seg" aria-labelledby={`devmenu-microphone-${d.id}`} disabled={!onMicrophone}
                     options={[{value:'local',label:<span className="devmenu__opt">{tr('本地')}</span>},{value:'receive',label:<span className="devmenu__opt">{tr('接收')}</span>,disabled:!d.microphone?.virtualReady},{value:'shared',label:<span className="devmenu__opt">{tr('发送')}</span>,disabled:!d.microphone?.permissionGranted}]}
                     value={microphoneMode(d)==='source'?'shared':microphoneMode(d)==='receiver'?'receive':'local'}
@@ -246,16 +231,7 @@ export function SideContextMenu({ devices, screens = [], onHideScreen, onScreens
             <MenuItem icon={d.paused ? 'play' : PauseIcon} disabled={d.canPause === false} onSelect={() => onPause(d.id,!d.paused)}>{d.paused ? tr('恢复共享') : tr('暂停共享')}</MenuItem>
             {leaveItem}
           </>}
-          {tray && <><MenuSeparator/><MenuItem icon="external" onSelect={onShowWindow}>{tr('显示界面')}</MenuItem><MenuItem icon="info" onSelect={onAbout}>{tr('关于 Oink')}</MenuItem><MenuItem icon={PowerIcon} onSelect={onQuit}>{tr('退出 Oink')}</MenuItem></>}
-        </Fragment>;
-    }
-    else if (screen) {
-        const owner = devices.find(d => d.id === screen.device);
-        // Visibility is a shared layout bit. Any online member may edit one
-        // screen; an offline member still exposes only the whole-device action.
-        const individual = owner?.group !== 'offline';
-        body = <Fragment key={`screen:${screen.id}`}>
-          <MenuItem icon={EyeOffIcon} disabled={screenEditPending} onSelect={() => individual ? onHideScreen(screen.id) : onScreensHidden(screen.device, true)}>{individual ? tr('隐藏此屏幕') : tr('隐藏全部屏幕')}</MenuItem>
+          {tray && <><MenuSeparator/><MenuItem icon="external" onSelect={onShowWindow}>{tr('显示界面')}</MenuItem><MenuItem icon={PowerIcon} onSelect={onQuit}>{tr('退出 KVM Lite')}</MenuItem></>}
         </Fragment>;
     }
     else if (request) {
@@ -263,16 +239,12 @@ export function SideContextMenu({ devices, screens = [], onHideScreen, onScreens
         body = (<Fragment key={`request:${req.id}`}>
         <MenuItem icon="check" onSelect={() => onAccept(req)}>{tr('接受')}</MenuItem>
         <MenuItem icon="x" onSelect={() => onReject(req)}>{tr('拒绝')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem icon={BlockIcon} tone="danger" onSelect={() => onBlock(req)}>{tr('屏蔽')}</MenuItem>
       </Fragment>);
     }
     else if (peer) {
         const p = peer;
         body = (<Fragment key={`nearby:${p.id}`}>
         <MenuItem icon="plus" disabled={!p.compatible} onSelect={() => onPair(p)}>{tr('配对')}</MenuItem>
-        <MenuSeparator />
-        <MenuItem icon={BlockIcon} tone="danger" onSelect={() => onBlock(p)}>{tr('屏蔽')}</MenuItem>
       </Fragment>);
     }
     if (body)

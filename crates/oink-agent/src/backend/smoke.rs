@@ -1,4 +1,4 @@
-//! Private launch checks keep the real AppKit/host lifecycle and native trail
+//! Private launch checks keep the real AppKit/host lifecycle and native overlay
 //! appearance, with desktop I/O disabled even if this executable has TCC grants.
 use std::{
     path::Path,
@@ -42,10 +42,9 @@ pub(crate) fn options(net: oink_network::NetworkConfig) -> anyhow::Result<crate:
         input: Arc::new(NoDesktopInput::default()),
         displays: display.displays()?,
         display_backend: Some(Arc::from(display)),
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        cursor_trail: true,
+        native_surfaces: true,
     })
 }
 

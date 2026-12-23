@@ -1,7 +1,7 @@
 //! Source-owned Caps gesture. The output and destination are frozen at DOWN;
 //! Caps remains the physical identity in target refcounts and HeldSync.
 use super::*;
-use oink_foundation::input_transform::{CAPS_HOLD_US, CapsTapHold, InputTransform};
+use oink_foundation::input_transform::{CAPS_HOLD_US, CapsTapHold};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CapsPress {
@@ -32,11 +32,8 @@ impl Router {
             _ => return None,
         };
         let source_os = self.cfg.os.as_str();
-        self.input_transforms
-            .get(&self.me())
-            .cloned()
-            .unwrap_or_else(|| InputTransform::initial(source_os))
-            .resolve(device, os.as_str())
+        self.source_transform(self.me())
+            .resolve_ref(device, os.as_str())
             .keyboard
             .caps_tap_hold(source_os, os.as_str(), self.mac_caps_switch)
     }

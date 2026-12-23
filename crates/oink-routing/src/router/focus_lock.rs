@@ -22,11 +22,6 @@ impl Router {
     pub fn locked(&self) -> bool {
         self.locked_device().is_some()
     }
-    /// Manual focus pin and game capture use the same edge/handoff gate. Game
-    /// capture additionally selects relative input; manual unlock doesn't turn it off.
-    pub(super) fn focus_pinned(&self) -> bool {
-        self.locked() || self.game_mode().active
-    }
     pub fn set_locked(&mut self, locked: bool) {
         self.request_focus_lock(Some(locked));
     }
@@ -78,8 +73,7 @@ impl Router {
             return Ok(());
         }
         let destination = destination.ok_or(FocusLockError::Unavailable)?;
-        self.dnd_abort("pointer moved by shortcut");
-        self.hand_off_with_entry(destination, None, hidden);
+        self.hand_off_with_entry(destination, hidden);
         Ok(())
     }
     /// Request a normal handoff followed by a lock at the accepted target epoch.
@@ -121,7 +115,7 @@ impl Router {
         else {
             return Err(FocusLockError::Unavailable);
         };
-        self.hand_off(destination, None);
+        self.hand_off(destination);
         self.send(
             target,
             Message::Control(ControlMsg::SetFocusLock {
@@ -325,12 +319,6 @@ impl Router {
         self.resistance = None;
         if locked {
             self.gap_cancel();
-            // A pin closes departures, not an admitted incoming drag. In
-            // particular, restoring an owner's retained pin during FocusEnter
-            // must preserve both its pending host and the original held source
-            // on other members. Retire edge pressure only; an in-flight native
-            // hold rechecks the departure gate before handing off.
-            self.dnd_off_edge();
         }
         self.diagnostic(
             if locked {

@@ -63,14 +63,6 @@ describe('authenticated presentation ordering', () => {
     expect(store.get().cards?.revision).toBe('1');
     expect(notices()).toEqual([]);
   });
-  it('protects the blocked-device snapshot against a late query', async () => {
-    const store = createAgentStore();
-    let complete!: (value: {stream:string;revision:string;entries:[]}) => void;
-    const query = store.query('blocked', () => new Promise(resolve => { complete = resolve; }));
-    store.receive({type:'blocked_devices',data:{snapshot:{stream:'blocks',revision:'2',entries:[{device:'blocked',name:null,os:null,blocked_at_ms:1}]}}});
-    complete({stream:'blocks',revision:'1',entries:[]}); await query;
-    expect(store.get().blocked?.entries).toHaveLength(1);
-  });
   it('applies an early session delta after the initial snapshot without dropping pending requests',async()=>{
     const store=createAgentStore();let complete!:(value:PairingSnapshot)=>void;
     const query=store.query('pairings',()=>new Promise(resolve=>{complete=resolve;}));
@@ -100,18 +92,12 @@ describe('authenticated presentation ordering', () => {
   });
   it('keeps applied preference events newer than a pending command reply',async()=>{
     const store=createAgentStore();
-    const before:import('./cards').UiPreferences={notification_level:'default',show_status_icon:true,confirm_quit:true,paste_as_file:true,ui_language:'auto',theme_mode:'light',theme_accent:{light:'#2E7BFF',dark:'#2E7BFF'},log_level:'info',log_max_mb:1024};
+    const before:import('./cards').UiPreferences={ui_language:'auto',show_status_icon:true,log_level:'info',log_max_mb:1024};
     let complete!:(value:typeof before)=>void;
     const command=store.query('localPreferences',()=>new Promise(resolve=>{complete=resolve;}));
-    store.receive({type:'ui_preferences',data:{...before,theme_mode:'dark'}});
+    store.receive({type:'ui_preferences',data:{...before,show_status_icon:false}});
     complete(before);await command;
-    expect(store.get().localPreferences?.theme_mode).toBe('dark');
-  });
-  it('never displays an older consent grant over a newer revocation',()=>{
-    const store=createAgentStore(), status={configured:true,delivery_disabled:false,consent:{choice:'denied' as const,policy_version:3,generation:2}};
-    store.receive({type:'report_status_changed',data:status});
-    store.receive({type:'report_status_changed',data:{...status,consent:{...status.consent,choice:'granted',generation:1}}});
-    expect(store.get().report?.consent.choice).toBe('denied');
+    expect(store.get().localPreferences?.show_status_icon).toBe(false);
   });
 });
 

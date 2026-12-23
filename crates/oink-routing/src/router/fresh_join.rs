@@ -10,7 +10,6 @@ impl Router {
 
     /// Explicit group membership replacement (not transport reconnection).
     pub fn begin_group_join(&mut self) {
-        self.dnd_abort("joining a device group");
         self.island();
         getrandom::fill(&mut self.session).expect("routing session entropy");
         self.focus_joined = false;

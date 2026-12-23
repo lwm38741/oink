@@ -213,35 +213,6 @@ impl Facts {
             Ok(())
         })
     }
-    pub fn clipboard(&mut self, mode: Option<dto::SharingMode>, fault: Option<dto::ResourceFault>) -> v1::Result<bool> {
-        self.edit(|raw| {
-            let mut resources = raw
-                .get(&16)
-                .map(RawValue::as_map)
-                .transpose()?
-                .cloned()
-                .unwrap_or_default();
-            if let Some(mode) = mode {
-                resources.insert(1, mode.write());
-            } else {
-                resources.remove(&1);
-            }
-            let mut faults = resources
-                .get(&4)
-                .map(RawValue::as_map)
-                .transpose()?
-                .cloned()
-                .unwrap_or_default();
-            if let Some(fault) = fault {
-                faults.insert(5, fault.write());
-            } else {
-                faults.remove(&5);
-            }
-            resources.insert(4, RawValue::Map(faults));
-            raw.insert(16, RawValue::Map(resources));
-            Ok(())
-        })
-    }
     pub fn microphone(
         &mut self,
         observation: dto::MicrophoneObservation,

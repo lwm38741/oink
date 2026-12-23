@@ -180,20 +180,7 @@ impl Runtime {
     pub(super) fn live(&self) -> bool {
         self.active() || self.silenced.is_some()
     }
-    pub(super) fn output_quality(
-        &self,
-        at_ms: u64,
-    ) -> [Option<oink_audio::sink::DropoutBucket>; oink_audio::sink::QUALITY_SECONDS] {
-        self.output_quality.snapshot(at_ms)
-    }
-    pub(super) fn quality(&self, now: Instant) -> Option<crate::audio_quality::Observation> {
-        self.receiving
-            .as_ref()?
-            .receiver
-            .as_ref()
-            .filter(|r| r.reader.payload_bytes() > 0)
-            .map(|r| r.quality_observation(now, false))
-    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.source
             .leases()
@@ -379,9 +366,7 @@ impl Runtime {
             self.retire_source(owner);
         }
         // Leases exist only for accepted remote demand and are renewed while it lasts.
-        if permitted && self.source.active() {
-            crate::usage_days::mark(crate::usage_days::Feature::Microphone);
-        }
+        if permitted && self.source.active() {}
         let permit = mic::StartPermit {
             user_enabled: permitted,
             receiver_has_consumer: self.source.active(),
@@ -504,7 +489,7 @@ impl Runtime {
             }
             if self.demand.active && self.fault.is_none() {
                 // A local application holds the virtual microphone open while a remote one is shared.
-                crate::usage_days::mark(crate::usage_days::Feature::Microphone);
+
                 if self.receiving.is_none() {
                     self.begin_receiving(owner, peer, now);
                 }
@@ -629,8 +614,6 @@ impl Runtime {
                         Ok((
                             playback,
                             Receiver {
-                                quality_callback: owner.on_quality.clone(),
-                                peer: receiving.peer,
                                 stream: route.packets.follows(),
                                 format: Negotiated {
                                     generation: stream_id,

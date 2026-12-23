@@ -123,7 +123,6 @@ impl Router {
     /// Debounced local platform observation, never the source's Oink-owned freeze.
     pub fn set_pointer_captured(&mut self, detected: bool) {
         if self.has_pointer_focus() {
-            let detected = detected && !self.dnd_pointer_active();
             self.game.owner.passive_detected = detected;
             let detected = detected || self.game.owner.remote_capture.detected;
             if self.game.detected != detected {
@@ -153,13 +152,7 @@ impl Router {
             self.game.owner.cursor_hiding_cause_available = availability;
         }
         let previously_detected = self.game.detected;
-        if self.dnd_pointer_active() {
-            // OLE's hidden image cursor on Windows 11 was observed to satisfy
-            // the capture heuristic during a PNG drag (build 53 case 012).
-            // Reset automatic evidence through the whole drag, including a
-            // pending Begin; explicit GameMode::On remains authoritative.
-            self.game.owner.remote_capture.reset("native_drag");
-        } else if self.cfg.os == Os::MacOS && self.game.mode == GameMode::Auto {
+        if self.cfg.os == Os::MacOS && self.game.mode == GameMode::Auto {
             self.game.owner.remote_capture.observe(sample, now);
         } else {
             self.game.owner.remote_capture.reset("not_mac_auto");
@@ -208,7 +201,6 @@ impl Router {
             self.resistance = None;
             if active {
                 self.gap_cancel();
-                self.dnd_abort("game mode");
             }
         }
         self.emit_game_status();
@@ -393,11 +385,11 @@ impl Router {
             if self.gap.is_some()
                 && let Some(from) = self.pointer.clone()
             {
-                self.escape_gap_motion(origin, &from, (dx, dy), self.dnd.now);
+                self.escape_gap_motion(origin, &from, (dx, dy), self.input_time);
                 return;
             }
             if let Some((source, actual)) = escape_cursor.filter(|(source, _)| *source == origin)
-                && self.escape_cursor_motion(source, &actual, (dx, dy), self.dnd.now)
+                && self.escape_cursor_motion(source, &actual, (dx, dy), self.input_time)
             {
                 return;
             }

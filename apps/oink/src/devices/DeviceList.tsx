@@ -26,20 +26,6 @@ interface Indicator {
 export function microphoneMode(d: Device): 'local' | 'receiver' | 'source' {
     return d.microphone?.mode==='source' ? 'source' : d.microphone?.virtualReady && (d.microphone.mode==='receiver' || d.microphone.mode==='idle') ? 'receiver' : 'local';
 }
-function microphoneState(d: Device): string {
-    const mic = d.microphone, mode = microphoneMode(d);
-    if (mode === 'local') return tr('本地');
-    if (mic?.fault && mic.fault.code !== 'none') return problemText(mic.fault.code);
-    // Capture/consumer/receive activity, preparation, sleep and pause are
-    // internal audio states: cards show only the role, mute, waiting for a
-    // source, permission and faults.
-    if (mode === 'source') {
-        if (!mic?.permissionGranted) return problemText('permission_denied');
-        return mic.muted ? tr('发送中，已静音') : tr('发送');
-    }
-    if (mic?.waitingForSource) return tr('当前没有设备共享麦克风');
-    return tr('接收');
-}
 export const volumeWaves = (v: number) => (v <= 0 ? 0 : v <= 33 ? 1 : v <= 66 ? 2 : v <= 100 ? 3 : 4);
 export function indicators(d: Device, noExit = false): Indicator[] {
     const fault = (glyph: GlyphName, name: string, kind: ShareKind): Indicator => ({ glyph, tone: 'warn', badge: 'warning', label: tr('{0}不可用：{1}', name, faultReason(d, kind)) });
@@ -68,13 +54,7 @@ export function indicators(d: Device, noExit = false): Indicator[] {
             : sp.mode === 'fault' ? fault('speaker', tr('音频输出'), 'speaker')
                 : (sp.waitingForExit ?? noExit) ? { glyph: 'speaker', tone: 'good', badge: 'warning', ...vol(sp.exitUnknown ? tr('等待音频出口') : sp.selectedExitUnavailable ? tr('所选出口不可用') : tr('无出口')) }
                     : { glyph: 'speaker', tone: 'good', badge: sp.muted ? 'mute' : 'send', ...vol(sp.muted ? tr('转发静音') : tr('正在转发')) };
-    const mode = microphoneMode(d);
-    const mic = d.microphone;
-    const micFault = !!mic?.fault && mic.fault.code !== 'none';
-    const microphone: Indicator = { glyph:'microphone', tone:micFault?'warn':mode==='source'?'accent':mode==='receiver'?'good':'muted',
-        badge:micFault?'warning':mode==='source'?(mic?.muted?'mute':'send'):mode==='receiver'?(mic?.waitingForSource?'warning':'receive'):'mute',
-        label:tr('麦克风：{0}', microphoneState(d)) };
-    return [share('mouse', tr('鼠标'), d.mouse), keyboard, speaker, microphone];
+    return [share('mouse', tr('鼠标'), d.mouse), keyboard, speaker];
 }
 function actionFor(d: Device, kind: ShareKind): string | null {
     if (kind === 'speaker') return tr('点击选中这台设备');
@@ -95,9 +75,9 @@ function actionFor(d: Device, kind: ShareKind): string | null {
             return d[kind] === 'shared' ? tr('停止共享') : tr('切换为{0}', tr('共享'));
     }
 }
-export function audioTooltip(d: Device, kind: 'speaker' | 'microphone', exitName: string | null): string[] {
+export function audioTooltip(d: Device, exitName: string | null): string[] {
     let state: string, single: string, double: string | null;
-    if (kind === 'speaker') {
+    {
         const sp = d.speaker;
         if (sp.mode === 'unknown' || sp.mode === 'fault') {
             state = tr('扬声器：不可用，{0}', faultReason(d, 'speaker')); single = tr('选中设备'); double = null;
@@ -112,16 +92,16 @@ export function audioTooltip(d: Device, kind: 'speaker' | 'microphone', exitName
             state = tr('扬声器：本地');
             single = tr('发送音频'); double = tr('设为音频出口');
         }
-    } else {
-        const mode = microphoneMode(d);
-        const muted = mode==='source' && d.microphone?.muted;
-        const fault = d.microphone?.fault && d.microphone.fault.code !== 'none' ? d.microphone.fault.code
-            : mode==='source' && !d.microphone?.permissionGranted ? 'permission_denied' : null;
-        state = mode==='local' ? tr('麦克风：本地') : fault ? tr('麦克风：不可用，{0}', problemText(fault)) : mode==='source' ? tr('麦克风：发送') : tr('麦克风：接收');
-        single = mode==='local'?tr('接收其他设备共享的麦克风'):mode==='source'?(muted?tr('取消静音'):tr('静音')):tr('停止接收');
-        double = mode==='source'?tr('停止共享'):mode==='receiver'?tr('改为发送'):tr('共享本机麦克风');
     }
-    return [state, tr('单击：{0}', single), ...(double ? [tr('双击：{0}', double)] : []), ...(kind==='microphone' && microphoneMode(d)==='receiver' && d.microphone?.waitingForSource ? [tr('当前没有设备共享麦克风')] : [])];
+    return [state, tr('单击：{0}', single), ...(double ? [tr('双击：{0}', double)] : [])];
+}
+export function microphoneState(d: Device): string {
+    const mode = microphoneMode(d);
+    const fault = d.microphone?.fault?.code;
+    if (mode === 'local') return tr('麦克风：本地');
+    if (fault && fault !== 'none') return tr('麦克风：不可用，{0}', problemText(fault));
+    if (mode === 'source') return d.microphone?.permissionGranted ? tr('麦克风：发送') : tr('麦克风：不可用，{0}', problemText('permission_denied'));
+    return d.microphone?.waitingForSource ? tr('当前没有设备共享麦克风') : tr('麦克风：接收');
 }
 function StatusIcon({ ind, action, double, onActivate, tabbable, tooltip, permission, links }: {
     ind: Indicator;
@@ -156,7 +136,7 @@ function StatusIcon({ ind, action, double, onActivate, tabbable, tooltip, permis
             if (firstDouble.current)
                 // Audio double-clicks act on the state seen by their first click,
                 // which has already applied its own action optimistically.
-                (ind.glyph==='microphone'||ind.glyph==='speaker' ? gesture.current ?? onActivate : onActivate)('double');
+                (ind.glyph==='speaker' ? gesture.current ?? onActivate : onActivate)('double');
         }
         else if (e.detail <= 1) {
             gesture.current = onActivate;
@@ -188,20 +168,17 @@ function Connection({ d }: {
         </span>)}
     </span>);
 }
-function MetaLine({ d, now, onToggle, onSpeaker, onMicrophone, onGrantPermission, onSelect, interactive, tabbable, exitName }: {
+function MetaLine({ d, now, onToggle, onSpeaker, onGrantPermission, onSelect, interactive, tabbable, exitName }: {
     d: Device;
     now: number;
     onToggle?: (kind: ShareKind, mode: 'single' | 'double') => void;
     onSpeaker?: (action:SpeakerAction) => void;
     onSelect:()=>void;
-    onMicrophone?: (action:MicrophoneAction) => void;
     onGrantPermission?: (kind: 'input_monitoring' | 'microphone') => void;
     interactive: boolean;
     tabbable: boolean;
     exitName: string | null;
 }) {
-    const microphoneAction = useRef(onMicrophone);
-    microphoneAction.current = onMicrophone;
     if (d.group === 'offline') {
         return <span className="dev__meta"><span className="dev__seen">{tr('上次在线 {0}', formatLastSeen(d.lastSeen, now))}</span></span>;
     }
@@ -212,19 +189,6 @@ function MetaLine({ d, now, onToggle, onSpeaker, onMicrophone, onGrantPermission
       <span className="dev__status" onClickCapture={e => { if (interactive && e.detail <= 1) onSelect(); }}
         onKeyDownCapture={e => { if (interactive && e.key === 'Enter' && e.shiftKey) onSelect(); }}>
         {indicators(d, exitName === null).map((ind) => {
-            if(ind.glyph==='microphone') {
-                const mode=microphoneMode(d);
-                const tooltip=audioTooltip(d,'microphone',exitName);
-                const link = (label: string, onClick: (()=>void) | undefined) => onClick ? <>{tr('hint-separator|，')}<button type="button" className="permission-hint__action ok-focusable" onClick={onClick}>{label}</button></> : undefined;
-                const local=d.group==='self';
-                const links = local ? {
-                    1: mode==='local' && !d.microphone?.virtualReady ? link(tr('需要安装'), onMicrophone ? ()=>onMicrophone('install') : undefined) : undefined,
-                    // A sending microphone's double-click stops sharing, which needs neither setup step.
-                    2: mode!=='source' && !d.microphone?.permissionGranted ? link(tr('需要授权'), onGrantPermission ? ()=>onGrantPermission('microphone') : undefined) : undefined,
-                } : undefined;
-                return <StatusIcon key={ind.glyph} ind={ind} links={links} tooltip={tooltip} tabbable={tabbable} action={interactive?tooltip.slice(1).join('；'):null} double
-                    onActivate={onMicrophone?(click)=>microphoneAction.current?.(mode==='source'?(click==='double'?'local':{type:'mute'}):click==='double'?'shared':mode==='local'?'receive':'local'):undefined}/>;
-            }
             const kind=ind.glyph as ShareKind;
             const available=kind==='speaker'&&d.speaker.mode!=='unknown'&&d.speaker.mode!=='fault';
             // Selection is handled by the status group, including selection-only audio.
@@ -238,7 +202,7 @@ function MetaLine({ d, now, onToggle, onSpeaker, onMicrophone, onGrantPermission
             }:undefined;
             // A gesture with no action is left out of the tooltip rather than labelled 无操作.
             const single = d.group!=='self' && d.inputPermissionMissing ? null : actionFor(d,kind);
-            const tooltip: string[] = kind==='speaker'?audioTooltip(d,'speaker',exitName):[ind.label,...(single ? [tr('单击：{0}', single)] : [])];
+            const tooltip: string[] = kind==='speaker'?audioTooltip(d,exitName):[ind.label,...(single ? [tr('单击：{0}', single)] : [])];
             // A disabled input has one gesture: the first click restores sharing and a
             // double-click must not disable it again.
             const inputDouble = (kind === 'keyboard' || kind === 'mouse') && d[kind] !== 'disabled' && canDisableInput(d, kind);
@@ -445,7 +409,7 @@ export function DeviceItem({ d, now, selected, collapsed, exitName = null, onSel
       </span>
       <span className="dev__text">
         <span className="dev__title"><span className="dev__name">{d.name}</span>{d.accessibilityMissing ? <AccessibilityIndicator local={d.group === 'self'} onGrant={onGrantAccessibility} tabbable={!collapsed}/> : hiddenScreens > 0 && <Tooltip interactive={false} content={tr('{0} 块屏幕已隐藏', hiddenScreens)}><span className="dev__hidden" role="img" aria-label={tr('{0} 块屏幕已隐藏', hiddenScreens)}><svg viewBox="0 0 16 16" aria-hidden><path d="M2 8s2.3-4.2 6-4.2S14 8 14 8s-2.3 4.2-6 4.2S2 8 2 8Z"/><circle cx="8" cy="8" r="1.8"/><path d="M3 3l10 10"/></svg></span></Tooltip>}</span>
-        <MetaLine onGrantPermission={onGrantPermission} onSelect={selected ? () => {} : onSelect} onSpeaker={onSpeaker} onMicrophone={onMicrophone} d={d} now={now} onToggle={onToggle} interactive={!collapsed} tabbable exitName={exitName}/>
+        <MetaLine onGrantPermission={onGrantPermission} onSelect={selected ? () => {} : onSelect} onSpeaker={onSpeaker} d={d} now={now} onToggle={onToggle} interactive={!collapsed} tabbable exitName={exitName}/>
       </span>
       <Connection d={d}/>
       

@@ -1,6 +1,6 @@
 [package]
 name = "oink-locator"
-description = "屏幕覆盖层：光标定位拖尾（快速画圈时在光标后面绘制）与布局预览、通知（macOS / Windows）"
+description = "屏幕覆盖层：布局预览、通知（macOS / Windows）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,6 @@ repository.workspace = true
 [dependencies]
 oink-foundation.workspace = true
 oink-display.workspace = true
-oink-routing.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

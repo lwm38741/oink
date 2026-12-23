@@ -57,10 +57,6 @@ fn screen(bundle: Option<&Path>, home: Option<&Path>, mismatch: bool) -> i32 {
             "Contents/Helpers/Oink.app/Contents/MacOS/oink",
             "Contents/Helpers/Oink.app/Contents/Info.plist",
             "Contents/Info.plist",
-            "Contents/MacOS/oink-file-provider",
-            "Contents/PlugIns/OinkFileProvider.appex/Contents/MacOS/OinkFileProvider",
-            "Contents/Helpers/OinkPaste.app/Contents/MacOS/OinkPaste",
-            "Contents/PlugIns/OinkFinderSync.appex/Contents/MacOS/OinkFinderSync",
         ]
         .iter()
         .any(|file| matches!(path.join(file).try_exists(), Ok(false)))

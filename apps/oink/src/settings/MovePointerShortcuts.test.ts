@@ -15,7 +15,7 @@ describe('per-device shortcut listing',()=>{
     expect(deviceShortcuts(keys,[members[0],{...members[1],name:'Renamed'}])[1].label).toBe('Move pointer to Renamed');
     expect(deviceShortcuts([keys[0]],members).map(r=>r.id)).toEqual(['move:self']);
     expect(shortcutId(keys[0])).toBe('move:self');
-    expect(shortcutId({action:'return_pointer_home',enabled:true,keys:[]})).toBe('recall');
+    expect(shortcutId({action:'return_pointer_home',enabled:true,keys:[]} as unknown as Hotkey)).toBeUndefined();
   });
   it('renders device rows in the shortcut settings schema and makes names searchable',()=>{
     setLanguage('en');

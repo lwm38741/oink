@@ -90,8 +90,6 @@ pub struct AgentHost {
     node: Node,
     ipc: Option<ipc::Server>,
     _instance: Option<InstanceLock>,
-    #[cfg(target_os = "macos")]
-    provider_startup: Option<crate::file_provider::startup::Worker>,
 }
 
 impl std::fmt::Debug for AgentHost {
@@ -140,20 +138,10 @@ impl AgentHost {
             };
             termination
         };
-        // Persist the fresh/reset decision before identity creation and gate
-        // provider workers. Native registration/recovery runs in the background;
-        // IPC and the first window do not wait for File Provider timeouts.
-        #[cfg(target_os = "macos")]
-        let provider_startup = crate::file_provider::startup::prepare(&net.data_dir)?;
         let opts = NodeOptions::platform(net)?;
         tracing::info!("platform backends prepared");
         let mut host = Self::start_on_runtime(opts, ipc, rt, termination, Node::start)?;
         host._instance = Some(lock);
-        #[cfg(target_os = "macos")]
-        {
-            host.provider_startup = provider_startup;
-        }
-        host.node.start_platform_dnd();
         Ok(host)
     }
 
@@ -281,8 +269,6 @@ impl AgentHost {
                         node,
                         ipc: None,
                         _instance: None,
-                        #[cfg(target_os = "macos")]
-                        provider_startup: None,
                     }
                     .shutdown();
                     return Err(anyhow::anyhow!("本机 IPC 无法监听：{e}"));
@@ -294,8 +280,6 @@ impl AgentHost {
             node,
             ipc,
             _instance: None,
-            #[cfg(target_os = "macos")]
-            provider_startup: None,
         })
     }
 
@@ -328,10 +312,6 @@ impl AgentHost {
     fn stop_all(&mut self, wait_for_ports: bool) {
         if let Some(rt) = self.rt.take() {
             let deadline = Instant::now() + Duration::from_secs(3);
-            // Cancel and reap launch tools before releasing process ownership;
-            // a fresh launch must not race the previous worker's domain reset.
-            #[cfg(target_os = "macos")]
-            self.provider_startup.take();
             let node = self.node.clone();
             let ipc = self.ipc.take();
             rt.block_on(async {
@@ -372,8 +352,6 @@ impl AgentHost {
 impl Drop for AgentHost {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            #[cfg(target_os = "macos")]
-            self.provider_startup.take();
             // A fatal host unwind must leave the recorder's running instance for
             // recovery. Runtime teardown cancels tasks without declaring a clean exit.
             if let Some(rt) = self.rt.take() {
@@ -514,97 +492,6 @@ pub fn stop_backend(data_dir: &std::path::Path, timeout: Duration) -> anyhow::Re
     Ok(!running()?)
 }
 
-#[cfg(all(debug_assertions, all(test, unix)))]
-mod signal_tests {
-    use super::*;
-    use std::io::{BufRead, Write};
-
-    #[test]
-    fn termination_child() {
-        let _scenario = crate::test_watchdog::Scenario::new(module_path!(), "termination_child");
-        let Ok(path) = std::env::var("OINK_TEST_TERM") else {
-            return;
-        };
-        let rt = runtime().unwrap();
-        let termination = {
-            let _enter = rt.enter();
-            Termination::listen().unwrap()
-        };
-        let r = crate::diagnostics::Recorder::start(
-            path.into(),
-            oink_foundation::DeviceId([91; 32]),
-            Some(oink_foundation::GroupId([92; 16])),
-            true,
-        )
-        .unwrap();
-        while r.status().recovering {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        r.save(crate::diagnostics::Reason::Manual).unwrap();
-        println!("termination-child-ready");
-        std::io::stdout().flush().unwrap();
-        rt.block_on(termination.wait());
-        r.shutdown();
-    }
-
-    #[test]
-    fn sigterm_is_clean_but_sigkill_recovers() {
-        let _scenario = crate::test_watchdog::Scenario::new(module_path!(), "sigterm_is_clean_but_sigkill_recovers");
-        for signal in [libc::SIGTERM, libc::SIGKILL] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["host::signal_tests::termination_child", "--exact", "--nocapture"])
-                .env("OINK_TEST_TERM", dir.path())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
-            let mut line = String::new();
-            loop {
-                assert!(out.read_line(&mut line).unwrap() > 0);
-                if line.contains("termination-child-ready") {
-                    break;
-                }
-                line.clear();
-            }
-            // SAFETY: signal only this test's own live child; no platform input backend or installed app.
-            assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
-            let until = Instant::now() + Duration::from_secs(10);
-            let status = loop {
-                if let Some(status) = child.try_wait().unwrap() {
-                    break status;
-                }
-                if Instant::now() >= until {
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                    panic!("termination timed out");
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            };
-            assert_eq!(status.success(), signal == libc::SIGTERM);
-            let r = crate::diagnostics::Recorder::start(
-                dir.path().into(),
-                oink_foundation::DeviceId([91; 32]),
-                Some(oink_foundation::GroupId([92; 16])),
-                true,
-            )
-            .unwrap();
-            while r.status().recovering {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(
-                r.list()
-                    .unwrap()
-                    .iter()
-                    .filter(|b| b.reason == crate::diagnostics::Reason::RecoveredCrash)
-                    .count(),
-                usize::from(signal == libc::SIGKILL)
-            );
-            r.shutdown();
-        }
-    }
-}
-
 #[cfg(all(test, debug_assertions))]
 mod lifecycle_tests {
     use super::*;
@@ -732,10 +619,9 @@ mod lifecycle_tests {
                 input: input.clone(),
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             },
             false,
         )
@@ -760,10 +646,9 @@ mod lifecycle_tests {
                 input: input.clone(),
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             },
             IpcMode::Required,
         );
@@ -791,10 +676,9 @@ mod lifecycle_tests {
                 input: input.clone(),
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             },
             IpcMode::Required,
         )
@@ -883,10 +767,9 @@ mod lifecycle_tests {
                 input: Arc::new(oink_test_support::input::FakeInput::new()),
                 displays: vec![],
                 display_backend: None,
-                clipboard: None,
                 mode_switch_in_callback: true,
                 capture_reports_key_repeat: true,
-                cursor_trail: false,
+                native_surfaces: false,
             },
             false,
         )

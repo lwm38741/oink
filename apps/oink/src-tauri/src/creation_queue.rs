@@ -82,7 +82,7 @@ mod tests {
             if view == self.outer {
                 // Model the native constructor's message pump delivering a tray
                 // callback and further IPC/menu requests on that same UI thread.
-                for nested in [View::Main, View::Panel, View::About, View::Quit] {
+                for nested in [View::Main, View::Panel] {
                     if nested != self.outer {
                         self.request(nested);
                     }
@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn native_pump_reentry_queues_panel_and_every_normal_view_without_relocking_context() {
-        for outer in [View::Main, View::Panel, View::About, View::Quit] {
+        for outer in [View::Main, View::Panel] {
             let (send, receive) = mpsc::channel();
             std::thread::spawn(move || {
                 let pump = Pump {
@@ -108,11 +108,7 @@ mod tests {
                 send.send(pump.completed.into_inner().unwrap()).unwrap();
             });
             let mut expected = vec![outer];
-            expected.extend(
-                [View::Main, View::Panel, View::About, View::Quit]
-                    .into_iter()
-                    .filter(|v| *v != outer),
-            );
+            expected.extend([View::Main, View::Panel].into_iter().filter(|v| *v != outer));
             assert_eq!(
                 receive
                     .recv_timeout(Duration::from_secs(2))
@@ -125,14 +121,14 @@ mod tests {
     #[test]
     fn concurrent_callback_returns_while_creation_is_in_progress_and_idle_worker_can_restart() {
         let queue = Arc::new(CreationQueue::default());
-        assert!(queue.submit(View::About));
+        assert!(queue.submit(View::Main));
         let (started_send, started_receive) = mpsc::channel();
         let (release_send, release_receive) = mpsc::channel();
         let worker_queue = queue.clone();
         let worker = std::thread::spawn(move || {
             let mut done = Vec::new();
             worker_queue.drain(|view| {
-                if view == View::About {
+                if view == View::Main {
                     started_send.send(()).unwrap();
                     release_receive.recv_timeout(Duration::from_secs(2)).unwrap();
                 }
@@ -143,10 +139,10 @@ mod tests {
         started_receive.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!queue.submit(View::Panel));
         release_send.send(()).unwrap();
-        assert_eq!(worker.join().unwrap(), [View::About, View::Panel]);
-        assert!(queue.submit(View::Quit));
+        assert_eq!(worker.join().unwrap(), [View::Main, View::Panel]);
+        assert!(queue.submit(View::Main));
         let mut next = Vec::new();
         queue.drain(|view| next.push(view));
-        assert_eq!(next, [View::Quit]);
+        assert_eq!(next, [View::Main]);
     }
 }

@@ -5,14 +5,11 @@ import { App } from './App';
 import { toast } from 'oink-ui';
 import { agent } from './api/store';
 import type { DeviceCardsView } from './api/cards';
-import { layoutProfilesFixtureSnapshot } from './api/layoutProfiles.fixture';
-import { profileHarness } from './arrange/profileHarness';
 import { setLanguage } from './i18n';
 import { captureNotices } from './api/notices.fixture';
 const notices = captureNotices();
 
 const backend = vi.hoisted(() => ({
-  harness:null as ReturnType<typeof profileHarness>|null,
   snapshot:null as DeviceCardsView|null,
   writes:[] as {method:string;params:Record<string,unknown>}[],
   failWrites:false,stallRefresh:false,refuseToken:null as string|null,
@@ -30,7 +27,7 @@ vi.mock('./api/transport', async original => ({
         if(request.method==='lock_focus_to')return null;
         return {type:'device_control_accepted',data:{requestId:request.params!.requestId}};
       }
-      return backend.harness!.call(request);
+      return null;
     },
     shell:async()=>null,onEvent:async()=>()=>{},
   },
@@ -43,9 +40,9 @@ function cards(speaker:'unused'|'forwarding'|'exit',mic:'source'|'receiver'|'mut
     schema:1,stream:'clicks',revision:String(revision),group:null,generatedAtMs:0,emergencyDelivery:null,
     exitVolume:speaker==='exit'?{receiverDevice:A,receiverName:'Alpha',outputName:'Speakers',volumePercent:70,muted,condition:'ready',versionToken:'exit-volume:'+revision,canSet:true,refusal:null}:null,
     cards:[{device:A,name:'Alpha',os:'macos',logo:'macos',isSelf:true,section:'this_device',lastSeenMs:null,pause:null,connection:{kind:'self'},status:{
-      actions:{screenShared:action('screen'),screenLocal:action('screen'),mouseShared:action('mouse'),mouseLocal:action('mouse'),keyboardShared:action('key'),keyboardLocal:action('key'),keyboardDisabled:action('key'),keyboardEnabled:action('key'),clipboardShared:action('clip'),clipboardLocal:action('clip'),forwardingEnabled:action('forward'),forwardingDisabled:action('local')},
+      actions:{screenShared:action('screen'),screenLocal:action('screen'),mouseShared:action('mouse'),mouseLocal:action('mouse'),keyboardShared:action('key'),keyboardLocal:action('key'),keyboardDisabled:action('key'),keyboardEnabled:action('key'),forwardingEnabled:action('forward'),forwardingDisabled:action('local')},
       cursor:{icon:'local',focusDevice:A,focusName:'Alpha',lockedDevice:null,context:'group'},
-      screen:resource,mouse:resource,keyboard:{...resource,disabled:false},clipboard:resource,
+      screen:resource,mouse:resource,keyboard:{...resource,disabled:false},
       speaker:{...resource,configuredMode:speaker==='exit'?'receiver':speaker==='unused'?'local':'source',icon:speaker,action:action('leave-exit'),makeExitAction:action('exit'),forwardingControlsToken:'forward-volume:'+revision,forwardingEnabled:true,activity:'idle',receiverDevice:speaker==='exit'?A:null,receiverName:null,activeSources:0,receiveReady:true,forwarding:{volumePercent:80,muted},localOutput:{volumePercent:70,muted:speaker==='exit'?muted:localMuted}},
       microphone:{mode:mic,permissionGranted:true,virtualReady:true,captureActive:mic==='source',consumerActive:mic==='receiver',receivingActive:mic==='receiver',fault:null,sourceDevice:mic==='source'?A:mic==='receiver'?'b'.repeat(64):null,sourceName:null,shareAction:action('share'),localAction:action('receive'),receiveAction:action('receive-mute'),controlsToken:'mic-volume:'+revision,forwarding:{volumePercent:100,muted}},
       game:{preference:'auto',active:false,detected:false,actions:{auto:action('game'),on:action('game'),off:action('game')}},
@@ -60,11 +57,9 @@ beforeAll(()=>{
 beforeEach(()=>{
   setLanguage('en');
   backend.writes=[];backend.failWrites=false;backend.stallRefresh=false;backend.refuseToken=null;
-  backend.harness=profileHarness({snapshot:layoutProfilesFixtureSnapshot()});
   agent.adopt('boot',{platform:'macos',version:'0.1.0',build:null,backend:'agent'});
-  agent.adopt('layout',backend.harness.fixture.layout());
 });
-afterEach(()=>{cleanup();toast.dismiss();backend.harness?.stop();agent.reset();});
+afterEach(()=>{cleanup();toast.dismiss();agent.reset();});
 function mount(sp:'unused'|'forwarding'|'exit',mic:'source'|'receiver'|'muted'|'idle',muted=false){
   backend.snapshot=cards(sp,mic,muted);
   agent.adopt('cards',backend.snapshot);
@@ -116,48 +111,42 @@ it.each((['unused','exit'] as const).flatMap(mode=>[false,true].map(muted=>({mod
   expect(icon().getAttribute('aria-label')).toContain(finalText);
   expect(!!icon().querySelector('[data-badge="mute"]')).toBe(mode==='exit'&&!muted);
 });
-it.each([false,true])('microphone source (muted=%s) toggles mute on click and stops sharing on double-click',async muted=>{
+const micButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>('.vol[aria-label="Microphone volume for Alpha"] .vol__btn')!;
+const micOptions = () => screen.getByRole('radiogroup',{name:'Microphone'});
+const micOption = (mode: MicMode) => within(micOptions()).getByRole('radio',{name:{muted:'Local',receiver:'Receive',source:'Send'}[mode]});
+const expectMode = (mode: MicMode) => expect(micOption(mode).getAttribute('aria-checked')).toBe('true');
+
+it.each([false,true])('microphone source (muted=%s) keeps volume controls and releases via the menu',async muted=>{
   const {container}=mount('forwarding','source',muted);
-  const icon=()=>container.querySelectorAll<HTMLButtonElement>('.dev-ico')[3];
-  expect(!!icon().querySelector('[data-badge="mute"]')).toBe(muted);
-  fireEvent.click(icon(),{detail:1});
-  expect(backend.writes).toHaveLength(1);
-  expect(backend.writes[0]).toMatchObject({method:'set_forwarding_controls',params:{muted:!muted}});
-  fireEvent.click(icon(),{detail:2});
-  fireEvent.doubleClick(icon(),{detail:2});
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Local');
+  expect(container.querySelector('.dev-ico[data-glyph="microphone"]')).toBeNull();
+  fireEvent.click(container.querySelector('.dev__hit')!);
+  expect(micButton(container).getAttribute('aria-pressed')).toBe(String(muted));
+  fireEvent.click(micButton(container));
+  expect(backend.writes[0]).toMatchObject({method:'set_forwarding_controls',params:{muted:!muted,versionToken:'mic-volume:1'}});
+  await chooseMicrophone(container,'muted');
   await finish(0,cards('forwarding','source',!muted,2));
-  expect(backend.writes).toHaveLength(2);
   expect(backend.writes[1].params.token).toBe('receive:2');
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Local');
-  // Release first enables receiving in v1; Local must execute the second setter.
   await finish(1,cards('forwarding','idle',!muted,3));
-  expect(backend.writes).toHaveLength(3);
   expect(backend.writes[2].params.token).toBe('receive:3');
   await finish(2,cards('forwarding','muted',!muted,4));
-  expect(agent.get().cards?.cards[0].status?.microphone?.mode).toBe('muted');
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Local');
+  expectMode('muted');
   expect(backend.writes).toHaveLength(3);
   expect(notices()).toEqual([]);
 });
-it.each(['idle','receiver','muted'] as const)('microphone %s sends mode immediately and double-click mode last',async mode=>{
+it.each(['idle','receiver','muted'] as const)('microphone %s switches via the menu, latest mode wins',async mode=>{
   const {container}=mount('forwarding',mode);
-  const icon=()=>container.querySelectorAll<HTMLButtonElement>('.dev-ico')[3];
-  fireEvent.click(icon(),{detail:1});
-  expect(backend.writes).toHaveLength(1);
+  await chooseMicrophone(container,mode==='muted'?'receiver':'muted');
   expect(backend.writes[0].params.token).toBe((mode==='muted'?'receive-mute':'receive')+':1');
-  fireEvent.click(icon(),{detail:2});
-  fireEvent.doubleClick(icon(),{detail:2});
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Send');
+  fireEvent.click(micOption('source'));
+  expectMode('source');
   await finish(0,cards('forwarding',mode==='muted'?'receiver':'muted',false,2));
-  expect(backend.writes).toHaveLength(2);
   expect(backend.writes[1].params.token).toBe('share:2');
   await finish(1,cards('forwarding','source',false,3));
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Send');
+  expectMode('source');
   expect(agent.get().cards?.cards[0].status?.microphone?.mode).toBe('source');
 });
 
-it.each(['idle','unavailable'] as const)('missing virtual microphone blocks receive from %s before dispatch and offers installation',async mode=>{
+it.each(['idle','unavailable'] as const)('missing virtual microphone blocks receive from %s before dispatch',async mode=>{
   backend.snapshot=cards('unused','idle');
   const mic=backend.snapshot.cards[0].status!.microphone!;
   mic.mode=mode;
@@ -165,27 +154,25 @@ it.each(['idle','unavailable'] as const)('missing virtual microphone blocks rece
   mic.receiveAction={kind:'unavailable',reason:'state_unknown'} as typeof mic.receiveAction;
   agent.adopt('cards',backend.snapshot);
   const {container}=render(<App/>);
-  const icon=container.querySelectorAll<HTMLButtonElement>('.dev-ico')[3];
-  fireEvent.click(icon,{detail:1});
+  await chooseMicrophone(container,'receiver');
   await act(async()=>{});
   expect(backend.writes).toHaveLength(0);
   expect(notices()).toEqual([]);
-  expect(document.body.textContent).toContain('Virtual microphone is not installed');
+  expect(micOption('receiver').hasAttribute('disabled')).toBe(true);
 });
 
-it('a remote device without a virtual microphone names that device and offers no install button',async()=>{
+it('a remote device without a virtual microphone cannot receive and offers no local install button',async()=>{
   backend.snapshot=cards('unused','idle');
   const card=backend.snapshot.cards[0];
   card.isSelf=false;card.section='online' as typeof card.section;card.connection={kind:'direct'} as unknown as typeof card.connection;
   card.status!.microphone!.virtualReady=false;
   agent.adopt('cards',backend.snapshot);
   const {container}=render(<App/>);
-  fireEvent.click(container.querySelectorAll<HTMLButtonElement>('.dev-ico')[3],{detail:1});
+  await chooseMicrophone(container,'receiver');
   await act(async()=>{});
   expect(backend.writes).toHaveLength(0);
-  const notice=screen.getByText('Install the virtual microphone on Alpha').closest('.ok-toast');
-  expect(notice).not.toBeNull();
-  expect(notice!.querySelector('.ok-toast__action')).toBeNull();
+  expect(micOption('receiver').hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByRole('button',{name:'Install'})).toBeNull();
 });
 
 it('receive needs no capture permission; send needs no virtual microphone',async()=>{
@@ -193,29 +180,28 @@ it('receive needs no capture permission; send needs no virtual microphone',async
   backend.snapshot.cards[0].status!.microphone!.permissionGranted=false;
   agent.adopt('cards',backend.snapshot);
   const {container}=render(<App/>);
-  const icon=()=>container.querySelectorAll<HTMLButtonElement>('.dev-ico')[3];
-  fireEvent.click(icon(),{detail:1});
+  await chooseMicrophone(container,'receiver');
   expect(backend.writes[0].params.token).toBe('receive-mute:1');
   await finish(0,cards('unused','receiver',false,2));
   backend.snapshot=cards('unused','muted',false,3);
   backend.snapshot.cards[0].status!.microphone!.virtualReady=false;
   await act(async()=>{agent.adopt('cards',backend.snapshot);});
-  fireEvent.keyDown(icon(),{key:'Enter',shiftKey:true});
+  fireEvent.click(micOption('source'));
   expect(backend.writes[1].params.token).toBe('share:3');
   expect(notices()).toEqual([]);
 });
 
-it('missing capture permission blocks Send with an actionable toast',async()=>{
+it('missing capture permission blocks Send and leaves Receive available',async()=>{
   backend.snapshot=cards('unused','muted');
   backend.snapshot.cards[0].status!.microphone!.permissionGranted=false;
   agent.adopt('cards',backend.snapshot);
   const {container}=render(<App/>);
-  fireEvent.keyDown(container.querySelectorAll('.dev-ico')[3],{key:'Enter',shiftKey:true});
+  await chooseMicrophone(container,'source');
   await act(async()=>{});
   expect(backend.writes).toHaveLength(0);
   expect(notices()).toEqual([]);
-  expect(document.body.textContent).toContain('Microphone permission has not been granted');
-  expect(document.querySelector('.ok-toast button')?.textContent).toContain('Grant access');
+  expect(micOption('source').hasAttribute('disabled')).toBe(true);
+  expect(micOption('receiver').hasAttribute('disabled')).toBe(false);
 });
 
 it('keeps every control enabled and shows rapid mouse intents before receipts', async()=>{
@@ -255,15 +241,14 @@ it('times out accepted audio writes and restores the latest device report',async
 
 it('keeps Local visible through both v1 release and receiving-disable steps',async()=>{
   const {container}=mount('forwarding','source');
-  const icon=()=>container.querySelectorAll('.dev-ico')[3];
-  fireEvent.keyDown(icon(),{key:'Enter',shiftKey:true});
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Local');
+  await chooseMicrophone(container,'muted');
+  expectMode('muted');
   await finish(0,cards('forwarding','idle',false,2));
   expect(backend.writes).toHaveLength(2);
   expect(backend.writes[1].params.token).toBe('receive:2');
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Local');
+  expectMode('muted');
   await finish(1,cards('forwarding','muted',false,3));
-  expect(icon().getAttribute('aria-label')).toContain('Microphone: Local');
+  expectMode('muted');
 });
 
 it('keeps the menu Segmented controls enabled and selected through rapid intents',async()=>{
@@ -337,14 +322,14 @@ it('Local still disables receiving after releasing Send without a virtual microp
   backend.snapshot.cards[0].status!.microphone!.virtualReady=false;
   agent.adopt('cards',backend.snapshot);
   const {container}=render(<App/>);
-  fireEvent.keyDown(container.querySelectorAll('.dev-ico')[3],{key:'Enter',shiftKey:true});
+  await chooseMicrophone(container,'muted');
   const released=cards('forwarding','idle',false,2);
   released.cards[0].status!.microphone!.mode='unavailable';
   released.cards[0].status!.microphone!.virtualReady=false;
   await finish(0,released);
   expect(backend.writes).toHaveLength(2);
   expect(backend.writes[1].params.token).toBe('receive:2');
-  expect(container.querySelectorAll('.dev-ico')[3].getAttribute('aria-label')).toContain('Microphone: Local');
+  expectMode('muted');
 });
 it('shows game-mode changes immediately and restores the confirmed mode on refusal',async()=>{
   const {container}=mount('forwarding','source');
@@ -437,22 +422,20 @@ it('a disabled keyboard single click restores shared after enabling its previous
   expect(icon().getAttribute('aria-label')).toContain(': shared');
 });
 
-it.each(['macos','windows'] as const)('allows Receive with no source on %s and shows a warning without an error',async platform=>{
+it.each(['macos','windows'] as const)('allows Receive with no source on %s and retains the Receive selection',async platform=>{
   agent.adopt('boot',{platform,version:'0.1.0',build:null,backend:'agent'});
   const {container}=mount('unused','muted');
-  const icon=()=>container.querySelector('[data-glyph="microphone"]')!;
-  fireEvent.click(icon(),{detail:1});
+  await chooseMicrophone(container,'receiver');
   expect(backend.writes[0].params.token).toBe('receive-mute:1');
   await finish(0,cards('unused','idle',false,2));
-  expect(icon().getAttribute('aria-label')).toContain('No device is currently sharing a microphone');
-  expect(icon().querySelector('[data-badge="warning"]')).not.toBeNull();
+  expectMode('receiver');
   expect(notices()).toEqual([]);
 });
 
 it.each(['macos','windows'] as const)('reports a microphone owner refusal in a toast on %s, never the backend notice',async platform=>{
   agent.adopt('boot',{platform,version:'0.1.0',build:null,backend:'agent'});
   const {container}=mount('unused','muted');
-  fireEvent.keyDown(container.querySelector('[data-glyph="microphone"]')!,{key:'Enter',shiftKey:true});
+  await chooseMicrophone(container,'source');
   await act(async()=>{agent.receive({type:'device_control_completed',data:{requestId:String(backend.writes[0].params.requestId),result:{outcome:'refused',reason:'apply_failed',unknownCode:null}}});});
   expect(document.querySelector('.ok-toast')?.textContent).toContain('Could not change microphone settings');
   expect(document.querySelector('.ok-toast')?.textContent).toContain('Could not apply setting');
@@ -463,7 +446,7 @@ it('explains unavailable microphone facts instead of falsely reporting unsupport
   backend.snapshot.cards[0].status!.microphone!.receiveAction={kind:'unavailable',reason:'state_unknown'};
   agent.adopt('cards',backend.snapshot);
   const {container}=render(<App/>);
-  fireEvent.click(container.querySelector('[data-glyph="microphone"]')!,{detail:1});
+  await chooseMicrophone(container,'receiver');
   await act(async()=>{});
   expect(backend.writes).toHaveLength(0);
   expect(document.querySelector('.ok-toast')?.textContent).toContain('State changed; try again');
@@ -471,11 +454,11 @@ it('explains unavailable microphone facts instead of falsely reporting unsupport
 });
 it('microphone transport failure uses a toast even when refresh stalls',async()=>{
   const {container}=mount('unused','muted');backend.failWrites=true;backend.stallRefresh=true;
-  fireEvent.click(container.querySelector('[data-glyph="microphone"]')!,{detail:1});
+  await chooseMicrophone(container,'receiver');
   await act(async()=>{});
   expect(document.querySelector('.ok-toast')?.textContent).toContain('Could not change microphone settings');
   expect(notices()).toEqual([]);
-  expect(container.querySelector('[data-glyph="microphone"]')?.getAttribute('aria-label')).toContain('Microphone: Local');
+  expectMode('muted');
 });
 
 const micModes=['muted','receiver','source'] as const;
@@ -505,7 +488,7 @@ it.each(micModes.flatMap(from=>micModes.filter(to=>to!==from).flatMap(to=>[false
     expect(backend.writes.map(w=>w.params.token)).toEqual(['receive:1','receive:3']);
     await finish(1,cards('forwarding','muted',false,4));
   }else await reportMicrophone(to,3);
-  expect(container.querySelector('[data-glyph="microphone"]')?.getAttribute('aria-label')).toContain('Microphone: '+{muted:'Local',receiver:'Receive',source:'Send'}[to]);
+  expectMode(to);
   expect(document.querySelector('.ok-toast:not([data-leaving])')).toBeNull();
   expect(notices()).toEqual([]);
 });
@@ -537,7 +520,7 @@ it('still reports an actual microphone release refusal rather than suppressing n
   await act(async()=>{});
   expect(document.querySelector('.ok-toast:not([data-leaving])')?.textContent).toContain('Could not change microphone settings');
   expect(backend.writes).toHaveLength(1);
-  expect(container.querySelector('[data-glyph="microphone"]')?.getAttribute('aria-label')).toContain('Microphone: Send');
+  expectMode('source');
 });
 
 it.each(['exit','forwarding','microphone'] as const)('retains a mute after switching to %s until owner controls arrive',async target=>{
@@ -547,7 +530,7 @@ it.each(['exit','forwarding','microphone'] as const)('retains a mute after switc
   else if(target==='exit')fireEvent.keyDown(container.querySelectorAll('.dev-ico')[2],{key:'Enter',shiftKey:true});
   else fireEvent.click(container.querySelector('[data-glyph="speaker"]')!);
   // Optimistic mode permits a mute before the mode receipt/control facts arrive.
-  fireEvent.click(container.querySelector(`[data-glyph="${mic?'microphone':'speaker'}"]`)!);
+  fireEvent.click(mic?micButton(container):container.querySelector('[data-glyph="speaker"]')!);
   expect(backend.writes).toHaveLength(1);
   const mode=target==='exit'?'exit':'forwarding';
   const gap=cards(mode,mic?'source':'receiver',false,2);
@@ -582,7 +565,7 @@ it('waits for exit identity instead of applying the output slider to forwarding 
 it.each(['speaker','microphone'] as const)('drops a queued %s mute if an external role change invalidates it',async kind=>{
   const mic=kind==='microphone';
   const {container}=mount('exit','source');
-  const icon=container.querySelector(`[data-glyph="${kind}"]`)!;
+  const icon=kind==='microphone'?micButton(container):container.querySelector('[data-glyph="speaker"]')!;
   fireEvent.click(icon);fireEvent.click(icon);
   const changed=cards('forwarding','receiver',false,2);
   if(mic){changed.cards[0].status!.microphone!.controlsToken=null;changed.cards[0].status!.microphone!.forwarding=null;}
@@ -609,7 +592,7 @@ it.each(['refused','failed'] as const)('silently rolls back backend volume_unsup
 
 it.each(['speaker','microphone'] as const)('rebases a stale %s volume revision and sends the latest absolute mute',async kind=>{
   const {container}=mount('exit','source');
-  fireEvent.click(container.querySelector(`[data-glyph="${kind}"]`)!);
+  fireEvent.click(kind==='microphone'?micButton(container):container.querySelector('[data-glyph="speaker"]')!);
   await act(async()=>{agent.receive({type:'device_control_completed',data:{requestId:String(backend.writes[0].params.requestId),result:{outcome:'refused',reason:'stale_revision',unknownCode:null}}});});
   expect(backend.writes).toHaveLength(1);
   backend.snapshot=cards('exit','source',false,2);

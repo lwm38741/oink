@@ -143,11 +143,10 @@ fn local_mouse_edges_and_held_drag_never_handoff_but_remote_motion_can() {
         event(&mut r, InputEvent::PointerDelta { dx: 1000., dy: 0. });
     }
     assert_eq!(r.holder, ME);
-    assert!(matches!(r.dnd.state, dnd::State::Idle));
     assert!(
         !r.out
             .iter()
-            .any(|o| matches!(o, Output::SetMode(CaptureMode::Remote { .. }) | Output::Dnd(_)))
+            .any(|o| matches!(o, Output::SetMode(CaptureMode::Remote { .. })))
     );
     event(
         &mut r,

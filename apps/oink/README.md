@@ -1,27 +1,9 @@
-# Oink desktop interface
+# KVM Lite desktop interface
 
-The React interface uses [oink-ui](https://github.com/oinkvm/oink-ui) components.
-The Tauri shell provides the main window, macOS menu bar, and Windows tray and
-window menus. It starts the backend in a separate process and communicates through
-`AgentApi` (`Request`, `Reply`, and `ApiEvent`) over local IPC. The backend owns
-device discovery, pairing, input routing, clipboard sharing, and persisted state.
+This modified Oink frontend uses [oink-ui](https://github.com/oinkvm/oink-ui) controls.
+See the [fork README](../../README.md) for the supported target, build and tests.
 
-| Part | Location |
-|---|---|
-| React views, localization, and interface state | `src/` |
-| Tauri windows, native menus, and backend process lifecycle | `src-tauri/` |
-| Backend service and shared API | `../../crates/oink-agent/` |
-
-From the repository root:
-
-```bash
-npm ci
-npm run -w apps/oink dev        # Browser preview: http://127.0.0.1:1440
-npm run -w apps/oink typecheck
-npm run -w apps/oink test
-npm run -w apps/oink build
-```
-
-Browser previews render the interface; native capabilities require the Tauri shell.
-Use oink-ui components and `--ok-*` theme variables for shared styling, and add
-interface text through `src/i18n/` for all supported languages.
+The Tauri helper uses local IPC to reach the macOS backend. Keyboard preferences
+are edited in `src/settings/WindowsKeys.tsx` and sent as a custom table through
+`src/settings/prefs.ts`. Device discovery, pairing, audio and input routing
+remain in the backend.

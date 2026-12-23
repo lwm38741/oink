@@ -12,7 +12,7 @@ vi.mock('../permissions/PermissionHint', async original => {
   return { ...actual, PermissionHint: vi.fn(actual.PermissionHint) };
 });
 const base: Device = { id: 'device', name: 'Device', group: 'self', os: 'mac', ip: '', port: 0, latency: 1, lastSeen: null,
-  cursor: 'local', screen: 'shared', mouse: 'shared', keyboard: 'shared', clipboard: 'shared', gameMode: null, speaker: { mode: 'unused', volume: 100, muted: false },
+  cursor: 'local', screen: 'shared', mouse: 'shared', keyboard: 'shared',  gameMode: null, speaker: { mode: 'unused', volume: 100, muted: false },
   microphone: { mode: 'idle', volume: 100, muted: false, permissionGranted: true, virtualReady: true, canSetVolume: false } };
 beforeEach(() => {
   setLanguage('en'); vi.clearAllMocks();
@@ -54,8 +54,8 @@ it.each(cases.flatMap(c => [true, false].filter(local => local || c.patch.mouse 
 it.each([true, false])('input-device menus use the shared hint for both permissions, local=%s', async local => {
   const grant = vi.fn(), noop = () => {};
   const props = { devices: [{ ...base, group: local ? 'self' : 'online', inputPermissionMissing: true, microphone: { ...base.microphone!, permissionGranted: false } }],
-    requests: [], nearby: [], onGrantPermission: grant, onShare: noop, onHideScreen: noop, onScreensHidden: noop, onGameMode: noop, onPause: noop, onLeave: noop,
-    onEditAddress: noop, onShowWindow: noop, onAbout: noop, onQuit: noop, onSpeaker: noop, onAccept: noop, onReject: noop, onPair: noop, onBlock: noop } satisfies Omit<SideContextMenuProps, 'children'>;
+    requests: [], nearby: [], onGrantPermission: grant, onShare: noop, onScreensHidden: noop, onGameMode: noop, onPause: noop, onLeave: noop,
+    onEditAddress: noop, onShowWindow: noop, onQuit: noop, onSpeaker: noop, onAccept: noop, onReject: noop, onPair: noop } satisfies Omit<SideContextMenuProps, 'children'>;
   render(<OinkProvider defaultMotion="reduced"><SideContextMenu {...props}><button data-ctx="device:device">Target</button></SideContextMenu></OinkProvider>);
   fireEvent.contextMenu(screen.getByText('Target'));
   const inputs = await screen.findByRole('menuitem', { name: 'Input devices' });
@@ -75,39 +75,11 @@ it.each([true, false])('input-device menus use the shared hint for both permissi
   }
 });
 
-it.each([true,false])('microphone requirements stay in action lines and local links only (%s)',async local=>{
+it.each([true,false])('missing microphone setup adds no hidden status actions (local=%s)',local=>{
   const grant=vi.fn(),mic=vi.fn();
-  const {container}=render(<OinkProvider><DeviceItem d={{...base,group:local?'self':'online',microphone:{...base.microphone!,mode:'muted',permissionGranted:false,virtualReady:false}}} now={0} selected={false} collapsed={false} onSelect={()=>{}} onMicrophone={mic} onGrantPermission={grant}/></OinkProvider>);
-  const icon=container.querySelectorAll('.dev-ico')[3];
-  fireEvent.pointerEnter(icon,{pointerType:'mouse'});
-  const tip=await screen.findByRole('tooltip');
-  const lines=tip.querySelectorAll('.dev-ico__tip > span');
-  expect(lines).toHaveLength(3);
-  expect(lines[0].textContent).toBe('Microphone: Local');
-  expect(tip.querySelectorAll('button')).toHaveLength(local?2:0);
-  if(local){
-    fireEvent.click(screen.getByRole('button',{name:'Installation required'}));
-    expect(mic).toHaveBeenCalledWith('install');
-    fireEvent.click(screen.getByRole('button',{name:'Permission required'}));
-    expect(grant).toHaveBeenCalledWith('microphone');
-  } else expect(tip.textContent).toBe('Microphone: LocalClick: Receive a microphone shared by another deviceDouble-click: Share this device’s microphone');
-});
-
-it('uses approved Chinese copy and a comma before each microphone requirement link',async()=>{
-  setLanguage('zh-Hans');
-  const install=vi.fn();
-  const {container}=render(<OinkProvider><DeviceItem d={{...base,microphone:{...base.microphone!,mode:'muted',virtualReady:false,permissionGranted:false}}} now={0} selected={false} collapsed={false} onSelect={()=>{}} onMicrophone={install} onGrantPermission={()=>{}}/></OinkProvider>);
-  fireEvent.pointerEnter(container.querySelectorAll('.dev-ico')[3],{pointerType:'mouse'});
-  const tip=await screen.findByRole('tooltip');
-  expect([...tip.querySelectorAll('.dev-ico__tip > span')].map(line=>line.textContent)).toEqual(['麦克风：本地','单击：接收其他设备共享的麦克风，需要安装','双击：共享本机麦克风，需要授权']);
-  fireEvent.click(screen.getByRole('button',{name:'需要安装'}));
-  expect(install).toHaveBeenCalledWith('install');
-});
-
-it('a sending microphone offers no setup link after stopping sharing',async()=>{
-  setLanguage('zh-Hans');
-  const {container}=render(<OinkProvider><DeviceItem d={{...base,microphone:{...base.microphone!,mode:'source',captureActive:true,virtualReady:false,permissionGranted:true}}} now={0} selected={false} collapsed={false} onSelect={()=>{}} onMicrophone={()=>{}} onGrantPermission={()=>{}}/></OinkProvider>);
-  fireEvent.pointerEnter(container.querySelectorAll('.dev-ico')[3],{pointerType:'mouse'});
-  const tip=await screen.findByRole('tooltip');
-  expect([...tip.querySelectorAll('.dev-ico__tip > span')].map(line=>line.textContent)).toEqual(['麦克风：发送','单击：静音','双击：停止共享']);
+  const {container}=render(<OinkProvider><DeviceItem d={{...base,group:local?'self':'online',microphone:{...base.microphone!,mode:'muted',virtualReady:false,permissionGranted:false}}} now={0} selected={false} collapsed={false} onSelect={()=>{}} onMicrophone={mic} onGrantPermission={grant}/></OinkProvider>);
+  expect(Array.from(container.querySelectorAll('.dev-ico'),el=>el.getAttribute('data-glyph'))).toEqual(['mouse','keyboard','speaker']);
+  expect(container.querySelector('[aria-label*="Microphone"]')).toBeNull();
+  expect(grant).not.toHaveBeenCalled();
+  expect(mic).not.toHaveBeenCalled();
 });

@@ -7,12 +7,10 @@ use std::time::{Duration, Instant};
 
 use crate::api::{AgentApi, ScreenKey};
 use crate::node::{Node, NodeOptions};
-use oink_clipboard::{ClipData, Sensitivity};
 use oink_foundation::display::DisplayInfo;
 use oink_foundation::input::{CaptureMode, CapturedEvent, InjectEvent, InputEvent, KeyCode, SourceKind};
 use oink_foundation::{Point, Rect, Size};
 use oink_input::InputBackend;
-use oink_test_support::clipboard::FakeClipboard;
 use oink_test_support::input::FakeInput;
 
 fn display(key: &str) -> DisplayInfo {
@@ -33,7 +31,6 @@ fn display(key: &str) -> DisplayInfo {
 struct Dev {
     node: Node,
     input: FakeInput,
-    clip: Arc<FakeClipboard>,
     _dir: tempfile::TempDir,
 }
 
@@ -45,25 +42,18 @@ async fn start(name: &str, port: u16) -> Dev {
 async fn start_in(dir: tempfile::TempDir, name: &str, port: u16) -> Dev {
     let input = FakeInput::new();
     input.set_cursor(Point::new(800.0, 500.0));
-    let clip = Arc::new(FakeClipboard::new());
     let node = Node::start(NodeOptions {
         net: oink_test_support::network_config(dir.path().into(), name, port),
         input: Arc::new(input.clone()),
         displays: vec![display(name)],
         display_backend: None,
-        clipboard: Some(clip.clone()),
         mode_switch_in_callback: true,
         capture_reports_key_repeat: false,
-        cursor_trail: false,
+        native_surfaces: false,
     })
     .await
     .unwrap();
-    Dev {
-        node,
-        input,
-        clip,
-        _dir: dir,
-    }
+    Dev { node, input, _dir: dir }
 }
 
 async fn wait_for(what: &str, secs: f64, f: impl FnMut() -> bool) {
@@ -172,7 +162,6 @@ fn input_transform_is_owned_locally_and_persists_without_a_layout_edit() {
 }
 
 mod audio;
-mod echo;
 
 /// Compare the exact retained layout register, including its owner version.
 fn assert_layout_files_equal(a: &Node, b: &Node) {
@@ -348,16 +337,16 @@ fn saved_fn_mapping_retires_on_function_row_after_source_restart() {
 }
 
 #[test]
-fn pair_route_clipboard_layout_disconnect() {
+fn pair_route_layout_disconnect() {
     crate::test_watchdog::run(
         module_path!(),
-        "pair_route_clipboard_layout_disconnect",
+        "pair_route_layout_disconnect",
         Some(4),
-        pair_route_clipboard_layout_disconnect_scenario(),
+        pair_route_layout_disconnect_scenario(),
     );
 }
 
-async fn pair_route_clipboard_layout_disconnect_scenario() {
+async fn pair_route_layout_disconnect_scenario() {
     let a = start("alpha", 0).await;
     let b = start("beta", 0).await;
 
@@ -409,23 +398,20 @@ async fn pair_route_clipboard_layout_disconnect_scenario() {
 
     // ---- 布局：两边独立自动排列，结果一致；B 在 A 的哪一边由设备 ID 决定。
     wait_for("layouts include both devices", 5.0, || {
-        [&an, &bn]
-            .iter()
-            .all(|node| node.layout().0.screens.len() == 2 && common::profile_layout_ready(node))
+        [&an, &bn].iter().all(|node| node.layout().0.screens.len() == 2)
     })
     .await;
     assert_eq!(an.layout().0, bn.layout().0);
-    // ---- 真实 API：布局预览与提交同源；非法编辑不得发布新版本。
-    let preview = an
-        .preview_move_device(bn.id().into(), Point::new(0.0, 10.0 / 686.0))
-        .unwrap()
-        .unwrap();
-    let committed = an.move_device(bn.id().into(), Point::new(0.0, 10.0 / 686.0)).unwrap();
-    assert_eq!(preview, committed.geometry);
     let revision = an.layout().1.revision;
-    assert!(an.move_device(bn.id().into(), Point::new(f64::NAN, 0.0)).is_err());
+    assert!(
+        an.save_layout(vec![crate::api::Placement {
+            device: bn.id().into(),
+            origin: Point::new(f64::NAN, 0.),
+            scale: 1.
+        }])
+        .is_err()
+    );
     assert_eq!(revision, an.layout().1.revision);
-    wait_for("edited layout on B", 5.0, || an.layout().0 == bn.layout().0).await;
     sessions_unchanged("checkpoint 1");
 
     // The pointer scenario below needs a horizontal portal regardless of which
@@ -527,199 +513,6 @@ async fn pair_route_clipboard_layout_disconnect_scenario() {
         injected(&b.input).key_events >= before_audio + 2
     })
     .await;
-
-    // ---- 剪贴板：文本（内联）与图片（> 64 KiB，经大块数据流拉取）双向同步。
-    a.clip
-        .copy(vec![ClipData::Text("你好，Oink".into())], Sensitivity::Normal);
-    let bc = b.clip.clone();
-    wait_for("text on B", 5.0, || {
-        bc.items() == vec![ClipData::Text("你好，Oink".into())]
-    })
-    .await;
-    let png: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
-    b.clip.copy(vec![ClipData::Png(png.clone())], Sensitivity::Normal);
-    let ac = a.clip.clone();
-    wait_for("image on A", 5.0, || ac.items() == vec![ClipData::Png(png.clone())]).await;
-    assert!(!a.node.clipboard_activity().unwrap().is_empty());
-
-    // A text payload exceeds the reliable frame cap; then native descriptors
-    // alone require a Low manifest attachment.
-    let text = "x".repeat(32 * 1024);
-    a.clip.copy(vec![ClipData::Text(text.clone())], Sensitivity::Normal);
-    wait_for("32 KiB text on B", 10.0, || {
-        bc.items() == vec![ClipData::Text(text.clone())]
-    })
-    .await;
-    let platform = if cfg!(target_os = "macos") {
-        oink_foundation::clipboard::ClipPlatform::Mac
-    } else {
-        oink_foundation::clipboard::ClipPlatform::Windows
-    };
-    // A few large format identities cross the same manifest boundary without
-    // turning this routing scenario into hundreds of sequential payload reads.
-    let many: Vec<_> = (0..8)
-        .map(|i| ClipData::Custom {
-            platform,
-            name: format!("org.oink.test.manifest.{}.{i}", "x".repeat(3000)),
-            bytes: format!("item-{i}").into_bytes(),
-        })
-        .collect();
-    a.clip.copy(many.clone(), Sensitivity::Normal);
-    {
-        use oink_clipboard::ClipboardBackend;
-        use oink_protocol::v1::{limits, schema::WireDto};
-        let inventory = a.clip.capture(an.data_dir()).unwrap().content.unwrap().inventory();
-        let wire = oink_clipboard::wire::inventory(&inventory).unwrap();
-        assert!(wire.encode(limits::INVENTORY).unwrap().len() > limits::RELIABLE_FRAME);
-    }
-    wait_for("large offer manifest on B", 10.0, || bc.items() == many).await;
-
-    // ---- Native file admission and authority across real node connections.
-    // This backend has no OS received store and must refuse file publication.
-    let source = an.data_dir().join("source.bin");
-    // Keep this manual/provider-admission scenario outside the automatic cache
-    // budget. Small known file offers now begin fetching as soon as received.
-    let bytes = vec![0x5a; oink_clipboard::model::AUTO_PULL_BYTES as usize + 1];
-    std::fs::write(&source, &bytes).unwrap();
-    let files = vec![oink_clipboard::FileEntry {
-        path: "传输.bin".into(),
-        size: bytes.len() as u64,
-        is_dir: false,
-        modified_ms: None,
-        local_path: Some(source.clone()),
-    }];
-    let previous = bn.clipboard_transfer().unwrap().map(|transfer| transfer.id);
-    a.clip.copy(vec![ClipData::Files(files.clone())], Sensitivity::Normal);
-    wait_for("file provider refusal", 5.0, || {
-        bn.clipboard_transfer().unwrap().is_some_and(|p| {
-            Some(p.id) != previous
-                && p.phase == crate::api::FileTransferPhase::Failed
-                && p.message.as_deref() == Some("File provider unavailable")
-        })
-    })
-    .await;
-    assert_eq!(bc.items(), many, "failed publication must preserve the prior clipboard");
-    assert!(!bn.data_dir().join("completed-deliveries").exists());
-    assert_eq!(std::fs::read(&source).unwrap(), bytes);
-
-    // The remaining assertions exercise publication/policy lifecycle only. A
-    // synthetic virtual object accepts metadata, but does not claim OS hydration.
-    bc.set_virtual_files(true);
-
-    // A disabled receiver must not download, and a later sensitive local copy must defeat old pending work.
-    let mut settings = bn.clipboard_settings().unwrap();
-    a.clip
-        .copy(vec![ClipData::Text("reset file hash".into())], Sensitivity::Normal);
-    wait_for("intervening text", 5.0, || {
-        bc.items() == vec![ClipData::Text("reset file hash".into())]
-    })
-    .await;
-    settings.receive = false;
-    bn.set_clipboard_settings(settings.into()).unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    a.clip.copy(vec![ClipData::Files(files.clone())], Sensitivity::Normal);
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(bc.items(), vec![ClipData::Text("reset file hash".into())]);
-    settings.receive = true;
-    bn.set_clipboard_settings(settings.into()).unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    a.clip
-        .copy(vec![ClipData::Text("another reset".into())], Sensitivity::Normal);
-    wait_for("second intervening text", 5.0, || {
-        bc.items() == vec![ClipData::Text("another reset".into())]
-    })
-    .await;
-    let previous = bn.clipboard_transfer().unwrap().map(|transfer| transfer.id);
-    a.clip.copy(vec![ClipData::Files(files.clone())], Sensitivity::Normal);
-    wait_for("pending file offer", 5.0, || {
-        bn.clipboard_transfer()
-            .unwrap()
-            .is_some_and(|p| Some(p.id) != previous && p.phase == crate::api::FileTransferPhase::Pending)
-    })
-    .await;
-    let pending = bn.clipboard_transfer().unwrap().unwrap();
-    bn.set_clipboard_settings(bn.clipboard_settings().unwrap().into())
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(bn.clipboard_transfer().unwrap().unwrap().id, pending.id);
-    bn.clipboard().unwrap().set_paused(true);
-    wait_for("pause clears active transfer", 2.0, || {
-        bn.clipboard_transfer().unwrap().is_none()
-    })
-    .await;
-    bn.clipboard().unwrap().set_paused(false);
-    bn.clipboard().unwrap().settle().await;
-    assert!(
-        bn.clipboard_transfer().unwrap().is_none(),
-        "resume does not continue a half-completed file transfer"
-    );
-    a.clip
-        .copy(vec![ClipData::Text("fresh after resume".into())], Sensitivity::Normal);
-    wait_for("fresh text after resume", 5.0, || {
-        bc.items() == vec![ClipData::Text("fresh after resume".into())]
-    })
-    .await;
-    let previous = bn.clipboard_transfer().unwrap().map(|transfer| transfer.id);
-    a.clip.copy(vec![ClipData::Files(files)], Sensitivity::Normal);
-    wait_for("fresh file offer after resume", 5.0, || {
-        bn.clipboard_transfer()
-            .unwrap()
-            .is_some_and(|p| p.id != pending.id && Some(p.id) != previous)
-    })
-    .await;
-    bn.cancel_clipboard_files().unwrap();
-    wait_for("cancel transfer state", 2.0, || {
-        bn.clipboard_transfer()
-            .unwrap()
-            .is_some_and(|p| p.phase == crate::api::FileTransferPhase::Cancelled)
-    })
-    .await;
-    b.clip
-        .copy(vec![ClipData::Text("local secret".into())], Sensitivity::Concealed);
-    bn.fetch_clipboard_files().unwrap();
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(bc.items(), vec![ClipData::Text("local secret".into())]);
-
-    sessions_unchanged("checkpoint 4");
-
-    // Gain is an owner preference. It synchronizes without changing geometry.
-    let version = an.layout().1;
-    let screen = ScreenKey {
-        device: an.id().into(),
-        display: "alpha".into(),
-    };
-    let target = screen.clone();
-    api(&a.node, move |node| node.set_screen_gain(target, 1.5))
-        .await
-        .unwrap();
-    wait_for("owner gain reaches peer", 5.0, || {
-        AgentApi::layout(&bn)
-            .unwrap()
-            .geometry
-            .screens
-            .iter()
-            .any(|item| item.key == screen && item.gain == 1.5)
-    })
-    .await;
-    assert_eq!(an.layout().1, version);
-    assert_eq!(bn.layout().1, version);
-    assert_layout_files_equal(&an, &bn);
-
-    let target = screen.clone();
-    api(&a.node, move |node| node.set_screen_remote_gain(target, 2.0))
-        .await
-        .unwrap();
-    wait_for("remote screen gain reaches peer", 5.0, || {
-        AgentApi::layout(&bn)
-            .unwrap()
-            .geometry
-            .screens
-            .iter()
-            .any(|item| item.key == screen && item.remote_gain == 2.0 && item.gain == 1.5)
-    })
-    .await;
-    assert_eq!(an.layout().1, version);
-    assert_eq!(bn.layout().1, version);
 
     // Group gap mode travels through the settings API and the existing layout
     // publication path, in both directions, and is persisted identically.
@@ -937,10 +730,10 @@ fn pointer_shortcut_enters_and_leaves_hidden_screen_over_quic() {
 }
 
 #[test]
-fn game_badges_follow_only_the_shortcut_target_and_each_owner_preference() {
+fn game_badges_follow_only_the_control_target_and_each_owner_preference() {
     crate::test_watchdog::run(
         module_path!(),
-        "game_badges_follow_only_the_shortcut_target_and_each_owner_preference",
+        "game_badges_follow_only_the_control_target_and_each_owner_preference",
         Some(4),
         async {
             use crate::config::GameModePreference;
@@ -949,7 +742,7 @@ fn game_badges_follow_only_the_shortcut_target_and_each_owner_preference() {
             common::pair(&a.node, &b.node).await;
             common::active(&[&a.node, &b.node]).await;
             // Establish one group focus explicitly; this regression tests the
-            // shortcut handler and owner facts, independent of native key capture.
+            // game toggle and owner facts, independent of native key capture.
             api(&a.node, |node| node.set_focus_locked(true)).await.unwrap();
             wait_for("shared focus on source", 5., || {
                 b.node.focus().is_some_and(|focus| focus.device.0 == a.node.id())
@@ -970,9 +763,9 @@ fn game_badges_follow_only_the_shortcut_target_and_each_owner_preference() {
                         })
                 })
             };
-            // Invoke the actual shortcut handler from a source whose focus is remote.
-            api(&b.node, |node| node.on_hotkey("toggle_game_mode")).await;
-            wait_for("shortcut badges only the current focus owner", 2., || {
+            // Invoke the actual game toggle from a source whose focus is remote.
+            api(&b.node, |node| node.toggle_game_mode().unwrap()).await;
+            wait_for("toggle badges only the current focus owner", 2., || {
                 badges([true, false])
                     && [&a.node, &b.node].into_iter().all(|node| {
                         let runtime = node.game_mode().unwrap();
@@ -986,8 +779,8 @@ fn game_badges_follow_only_the_shortcut_target_and_each_owner_preference() {
                 assert_eq!(runtime.holder.0, a.node.id());
                 assert!(runtime.active);
             }
-            api(&b.node, |node| node.on_hotkey("toggle_game_mode")).await;
-            wait_for("shortcut off clears only the focus owner's override", 2., || {
+            api(&b.node, |node| node.toggle_game_mode().unwrap()).await;
+            wait_for("toggle off clears only the focus owner's override", 2., || {
                 badges([false, false])
             })
             .await;
@@ -1305,7 +1098,6 @@ async fn idle_two_nodes_scenario() {
     crate::test_watchdog::until("idle pair startup complete", || {
         [&a.node, &b.node].iter().all(|node| {
             node.inner.platform_ready.load(std::sync::atomic::Ordering::Acquire)
-                && !node.diagnostics_status().unwrap().recovering
                 && node.audio_status().unwrap().device_states.len() == 2
                 && node.nearby().unwrap().rows.is_empty()
         })
@@ -1456,107 +1248,6 @@ async fn idle_two_nodes_scenario() {
         assert_eq!(node, std::collections::BTreeMap::from([("stats".to_owned(), 6)]));
     }
 }
-
-#[test]
-fn diagnostics_control_reaches_ui_without_statistics_or_frontend_poll() {
-    crate::test_watchdog::run(
-        module_path!(),
-        "diagnostics_control_reaches_ui_without_statistics_or_frontend_poll",
-        Some(4),
-        diagnostics_control_reaches_ui_without_statistics_or_frontend_poll_scenario(),
-    );
-}
-
-async fn diagnostics_control_reaches_ui_without_statistics_or_frontend_poll_scenario() {
-    use crate::api::{ApiEvent, LiveViews};
-    let a = start("diag-ui", 0).await;
-    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
-    let sub = a.node.subscribe_views(
-        Arc::new(move |event| {
-            if let ApiEvent::DiagnosticsStatus(status) = event
-                && !status.configured_enabled
-            {
-                let _ = send.send(Instant::now());
-            }
-        }),
-        LiveViews::default(),
-    );
-    let node = a.node.clone();
-    let at = Instant::now();
-    tokio::task::spawn_blocking(move || node.set_diagnostics_enabled(false))
-        .await
-        .unwrap()
-        .unwrap();
-    let observed = receive.recv().await.unwrap();
-    assert!(!a.node.diagnostics_status().unwrap().configured_enabled);
-    a.node.unsubscribe(sub);
-    a.node.shutdown().await;
-    eprintln!("UI_LATENCY diagnostics={:?}", observed.duration_since(at));
-}
-
-#[test]
-fn clipboard_source_settles_then_publishes_both_ui_events() {
-    crate::test_watchdog::run(
-        module_path!(),
-        "clipboard_source_settles_then_publishes_both_ui_events",
-        Some(4),
-        clipboard_source_settles_then_publishes_both_ui_events_scenario(),
-    );
-}
-
-async fn clipboard_source_settles_then_publishes_both_ui_events_scenario() {
-    use crate::api::{ApiEvent, LiveViews};
-    let a = start("clip-a", 0).await;
-    let b = start("clip-b", 0).await;
-    common::pair(&a.node, &b.node).await;
-    common::active(&[&a.node, &b.node]).await;
-    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
-    let subscriptions: Vec<_> = [&a.node, &b.node]
-        .into_iter()
-        .enumerate()
-        .map(|(index, node)| {
-            let send = send.clone();
-            node.subscribe_views(
-                Arc::new(move |event| {
-                    if let ApiEvent::ClipActivity(activity) = event
-                        && activity.bytes == 19
-                    {
-                        let _ = send.send((index, Instant::now()));
-                    }
-                }),
-                LiveViews::default(),
-            )
-        })
-        .collect();
-    let at = Instant::now();
-    a.clip
-        .copy(vec![ClipData::Text("clipboard-immediate".into())], Sensitivity::Normal);
-    let mut latency = [None, None];
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while latency.iter().any(Option::is_none) {
-            let (index, when) = receive.recv().await.unwrap();
-            latency[index].get_or_insert(when.duration_since(at));
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "clipboard UI events: {latency:?}; source={:?}, target={:?}",
-            a.node.clipboard_activity(),
-            b.node.clipboard_activity()
-        )
-    });
-    for (i, node) in [&a.node, &b.node].into_iter().enumerate() {
-        node.unsubscribe(subscriptions[i]);
-    }
-    a.node.shutdown().await;
-    b.node.shutdown().await;
-    eprintln!("SOURCE_SETTLE clipboard_change_to_local_peer_ui={latency:?}");
-    // The source quiet window is covered by the pure clipboard Ordering tests.
-    // Here the payload-specific events prove both real transports deliver after it.
-}
-
-mod cache;
 
 #[test]
 fn remote_card_modes_apply_persist_and_publish_without_editing_requester() {
@@ -1848,143 +1539,4 @@ fn remote_pause_and_emergency_clear_only_owner_disables_and_publish_release() {
             b.node.shutdown().await;
         },
     );
-}
-
-#[test]
-fn shared_microphone_hotkey_dispatches_to_source_and_no_source_notice_stays_local() {
-    crate::test_watchdog::run(
-        module_path!(),
-        "shared_microphone_hotkey_dispatches_to_source_and_no_source_notice_stays_local",
-        Some(4),
-        async {
-            use crate::api::ApiEvent;
-            use oink_protocol::v1::{
-                RawValue, dto,
-                schema::{WireDto, WireValue},
-            };
-            let a = start("mic-source", 0).await;
-            let b = start("mic-shortcut", 0).await;
-            common::pair(&a.node, &b.node).await;
-            common::active(&[&a.node, &b.node]).await;
-            let notices = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let remote_notices = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            for (node, count) in [(&a.node, remote_notices.clone()), (&b.node, notices.clone())] {
-                node.subscribe(Arc::new(move |event| {
-                    if matches!(event, ApiEvent::NoSharedMicrophone) {
-                        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }));
-            }
-            api(&b.node, |node| node.on_hotkey("toggle_microphone_mute")).await;
-            assert_eq!(notices.load(std::sync::atomic::Ordering::Relaxed), 1);
-            assert_eq!(remote_notices.load(std::sync::atomic::Ordering::Relaxed), 0);
-            // Supply only simulated capture observations/resolution. Native microphone
-            // capture is never started; token generation, dispatch, QUIC owner edits,
-            // persistence, and published preferences below are the actual code paths.
-            for (observer, muted) in [(&b.node, true), (&a.node, false)] {
-                // Persisting settings precedes publishing owner facts. Waiting only
-                // for settings lets the next toggle read the old value/revision.
-                // Subscribe before dispatch and wait for the real causal receipt.
-                let (completed, mut receipts) = tokio::sync::mpsc::unbounded_channel();
-                let subscription = observer.subscribe(Arc::new(move |event| {
-                    if let ApiEvent::DeviceControlCompleted(result) = event {
-                        completed.send(result.clone()).unwrap();
-                    }
-                }));
-                let source = a.node.id();
-                let result = api(observer, move |node| {
-                    let mut inputs = node.card_inputs();
-                    inputs.microphone_resolution = oink_audio::claims::Resolution::Exit {
-                        stamp: oink_audio::claims::Stamp {
-                            owner: source,
-                            counter: 1,
-                        },
-                        available: true,
-                    };
-                    let member = inputs
-                        .members
-                        .iter_mut()
-                        .find(|member| member.device.0 == source)
-                        .unwrap();
-                    let mut raw = member.facts.as_ref().unwrap().raw().clone();
-                    let RawValue::Map(resources) = raw.get_mut(&16).unwrap() else {
-                        panic!("resources");
-                    };
-                    resources.insert(
-                        8,
-                        RawValue::Map(
-                            [
-                                (1, dto::MicrophonePermission::Granted.write()),
-                                (2, true.write()),
-                                (3, RawValue::Array(vec![])),
-                                (5, false.write()),
-                                (6, false.write()),
-                            ]
-                            .into_iter()
-                            .collect(),
-                        ),
-                    );
-                    member.facts = Some(Arc::new(dto::DeviceFacts::from_raw(raw).unwrap()));
-                    let view = node.inner.cards.lock().unwrap().update(&inputs, 1).unwrap();
-                    let source_card = view
-                        .cards
-                        .iter()
-                        .find(|card| card.device.0 == source)
-                        .unwrap()
-                        .status
-                        .as_ref()
-                        .unwrap();
-                    assert_eq!(source_card.microphone.mode, crate::device_cards::MicrophoneMode::Source);
-                    assert!(source_card.microphone.controls_token.is_some());
-                    assert_eq!(source_card.microphone.forwarding.as_ref().unwrap().muted, !muted);
-                    node.apply_shared_microphone_mute(&view)
-                })
-                .await;
-                result.unwrap();
-                crate::test_watchdog::phase("microphone forwarding mute control receipt");
-                let receipt = receipts.recv().await.expect("control completion subscription");
-                observer.unsubscribe(subscription);
-                assert_eq!(receipt.result, crate::device_cards::DeviceControlResult::Applied);
-                assert_eq!(a.node.settings().microphone.muted, muted);
-                assert!(!b.node.settings().microphone.muted);
-                assert_eq!(a.node.settings().microphone.volume_percent, 100);
-            }
-            a.node.shutdown().await;
-            b.node.shutdown().await;
-        },
-    );
-}
-
-#[test]
-fn a_member_awaiting_its_catalog_can_accept_another_pairing() {
-    crate::test_watchdog::run(module_path!(), "pair into a member awaiting catalog", Some(4), async {
-        let a = start("pending-target", 0).await;
-        let b = start("original-target", 0).await;
-        let c = start("new-source", 0).await;
-        a.node
-            .inner
-            .profiles
-            .defer_catalogs
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        common::pair(&a.node, &b.node).await;
-        let group = a.node.group().unwrap().id.unwrap();
-        assert!(
-            crate::layout_profiles::store::load(a._dir.path(), group)
-                .unwrap()
-                .is_none()
-        );
-        // Membership completion is independent of the saved catalog arriving.
-        // A remains a valid target when the catalog's sender goes offline.
-        b.node.shutdown().await;
-        common::pair(&c.node, &a.node).await;
-        assert_eq!(c.node.group().unwrap().id, Some(group));
-        assert!(
-            crate::layout_profiles::store::load(a._dir.path(), group)
-                .unwrap()
-                .is_none(),
-            "membership completion must not manufacture a target catalog"
-        );
-        a.node.shutdown().await;
-        c.node.shutdown().await;
-    });
 }

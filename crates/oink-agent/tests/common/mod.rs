@@ -53,8 +53,6 @@ impl<'a> StateChanges<'a> {
             let subscription = node.subscribe(Arc::new(move |event| {
                 let (kind, state) = match event {
                     ApiEvent::Layout(layout) => ("layout", format!("{layout:?}")),
-                    ApiEvent::LayoutProfiles(state) => ("profiles", format!("{state:?}")),
-                    ApiEvent::LayoutProfileOperation(state) => ("operation", format!("{state:?}")),
                     ApiEvent::Group(group) => ("group", format!("{group:?}")),
                     ApiEvent::PairingChanged { view, .. } => ("pairing", format!("{view:?}")),
                     ApiEvent::PairingRequestsChanged { requests, .. } => ("requests", format!("{requests:?}")),
@@ -91,65 +89,18 @@ pub async fn converge(nodes: &[&Node], what: &str, mut ready: impl FnMut() -> bo
     }
 }
 
-/// A manual layout fixture needs a writable target catalog as well as owner facts.
+/// A layout may arrive before the corresponding owner facts.
 #[allow(dead_code, reason = "shared fixture also compiled into tests without layout edits")]
-pub fn profile_layout_ready(node: &Node) -> bool {
-    AgentApi::layout_profile_command(node, super::test_agent::layout_profiles::types::Command::Query).is_ok_and(
-        |state| state["readiness"] == "ready" && state.get("snapshot").is_some_and(|snapshot| !snapshot.is_null()),
-    )
-}
-
-/// Screen facts and input admission can precede catalog handoff. Manual edits
-/// also need the target catalog and its owner visibility snapshot to be ready.
-#[allow(dead_code, reason = "shared fixture also compiled into tests without layout edits")]
-pub async fn editable_layouts(nodes: &[&Node], screen_count: usize) {
-    converge(nodes, "editable shared layouts", || {
-        nodes
-            .iter()
-            .all(|node| node.layout().0.screens.len() == screen_count && profile_layout_ready(node))
+pub fn layout_ready(node: &Node) -> bool {
+    node.link_config().is_ok_and(|config| {
+        let state = config.applied();
+        !state.layout.screens.is_empty()
+            && state
+                .layout
+                .screens
+                .iter()
+                .all(|screen| state.owners.contains_key(&screen.id.device))
     })
-    .await;
-}
-
-/// A fresh-default fixture needs the completed catalog handoff before editing,
-/// pairing onward, or removing the acceptor. Matching provisional catalogs can
-/// precede completion even when the retained default ID does not change. Check
-/// durable completion and every profile's member coverage as well as API state.
-#[allow(
-    dead_code,
-    reason = "shared fixture also compiled into tests without profile handoffs"
-)]
-pub async fn profile_handoff(nodes: &[&Node], expected_default: &str) {
-    converge(nodes, "complete profile catalog converged after pairing", || {
-        let states = nodes
-            .iter()
-            .map(|node| {
-                AgentApi::layout_profile_command(*node, super::test_agent::layout_profiles::types::Command::Query)
-            })
-            .collect::<Result<Vec<_>, _>>();
-        states.is_ok_and(|states| {
-            states.iter().zip(nodes).all(|(state, node)| {
-                state["readiness"] == "ready"
-                    && state["active_profile_id"] == expected_default
-                    && state["catalog_token"] == states[0]["catalog_token"]
-                    && node.group_id().is_some_and(|group| {
-                        super::test_agent::layout_profiles::store::load(node.data_dir(), group.into()).is_ok_and(
-                            |catalog| {
-                                catalog.is_some_and(|c| {
-                                    !c.completed_joins.is_empty()
-                                        && c.profiles.iter().all(|p| {
-                                            nodes
-                                                .iter()
-                                                .all(|n| p.content.placements.iter().any(|p| p.device.0 == n.id()))
-                                        })
-                                })
-                            },
-                        )
-                    })
-            })
-        })
-    })
-    .await;
 }
 
 static OPERATIONS: AtomicU64 = AtomicU64::new(1);

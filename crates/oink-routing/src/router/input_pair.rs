@@ -22,7 +22,7 @@ impl Router {
             self.peer_lost(boot.device_id);
         }
         self.input_transforms.remove(&boot.device_id);
-        // Release held input and drag ownership while the old peer and Boot are
+        // Release held input while the old peer and Boot are
         // still available above. Then discard its sessions and cached facts so
         // future focus scopes contain no retired members. A replacement Boot
         // starts with a fresh peer record; stale retirement is fenced above.
@@ -36,7 +36,7 @@ impl Router {
         boot: oink_foundation::session::Boot,
         instance: [u8; 16],
         controllable: bool,
-        dnd: bool,
+        _legacy_drag_support: bool,
         feel: FeelProfile,
         now: Micros,
     ) -> bool {
@@ -74,9 +74,6 @@ impl Router {
             self.local_click_reset_peer(peer);
         }
         self.validate_focus_lock_session();
-        self.dnd_hello(peer);
-        self.on_dnd_msg(peer, crate::dnd::DndMsg::Caps { enabled: dnd });
-        self.dnd_member_attached(peer);
         if let Some((target, message)) = self.pending_focus_entry.clone()
             && target == peer
             && self.holder == self.me()
@@ -120,7 +117,6 @@ impl Router {
         if !self.peers.values().any(|p| p.connected) {
             self.next_sync = None;
         }
-        self.dnd_hello(peer);
         self.restart_game_stream();
         self.refresh_windows_locks();
     }
@@ -133,9 +129,9 @@ impl Router {
     }
 }
 impl Router {
-    /// The five records every newly opened input stream starts with. This only reads
+    /// The four records every newly opened input stream starts with. This only reads
     /// state, so it is also valid while neither direction has been attached yet.
-    pub fn input_opening(&self, controllable: bool) -> [Message; 5] {
+    pub fn input_opening(&self, controllable: bool) -> [Message; 4] {
         [
             Message::Control(ControlMsg::InputCapability {
                 controllable,
@@ -152,9 +148,6 @@ impl Router {
                 session: Some(self.session),
             }),
             self.input_game_state(),
-            Message::Dnd(crate::dnd::DndMsg::Caps {
-                enabled: self.dnd_enabled(),
-            }),
         ]
     }
     /// Handshake OS precedes device facts; later facts may overwrite it without
@@ -176,12 +169,6 @@ impl Router {
             peer,
             Message::Control(ControlMsg::Feel {
                 profile: self.feel.clone(),
-            }),
-        );
-        self.send(
-            peer,
-            Message::Dnd(crate::dnd::DndMsg::Caps {
-                enabled: self.dnd_enabled(),
             }),
         );
     }

@@ -39,7 +39,6 @@ export interface Device {
     accessibilityMissing?: boolean;
     mouse: ShareState | 'disabled';
     keyboard: KeyboardState;
-    clipboard: ShareState;
     speaker: SpeakerState;
     microphone?: {
         mode: 'unavailable' | 'idle' | 'source' | 'receiver' | 'muted';
@@ -57,6 +56,6 @@ export interface Device {
     unknown?: boolean;
     canPause?: boolean;
     canDisableMouse?: boolean;
-    actionability?: Partial<Record<'screen'|'mouse'|'keyboard'|'clipboard'|'speaker', 'invoke'|'open_permissions'|'unavailable'>>;
-    faults?: Partial<Record<'screen' | 'mouse' | 'keyboard' | 'clipboard' | 'speaker', string>>;
+    actionability?: Partial<Record<'screen'|'mouse'|'keyboard'|'speaker', 'invoke'|'open_permissions'|'unavailable'>>;
+    faults?: Partial<Record<'screen' | 'mouse' | 'keyboard' | 'speaker', string>>;
 }

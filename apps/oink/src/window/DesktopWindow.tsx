@@ -27,7 +27,7 @@ export interface DesktopWindowProps {
     onClose: () => void;
     onActivate: () => void;
     navOpen: boolean;
-    onToggleNav: () => void;
+    fullWidth?: boolean;
     onSideBlank?: () => void;
     nav: (collapsed: boolean) => ReactNode;
     onSideAction?: (action: SideAction) => void;
@@ -40,11 +40,7 @@ export interface DesktopWindowProps {
     sideExtra?: ReactNode;
     version?: string;
     titleCenter?: ReactNode;
-    titleEnd?: ReactNode;
     children: ReactNode;
-    cover?: ReactNode;
-    covered?: boolean;
-    coverBar?: ReactNode;
 }
 export type SideAction = 'settings' | 'add' | 'quit';
 const SIDE_ACTIONS: Array<{
@@ -83,7 +79,7 @@ function useNavCollapse(open: boolean) {
     };
     return { collapsed, onTransitionEnd };
 }
-export const DesktopWindow = forwardRef<HTMLDivElement, DesktopWindowProps>(function DesktopWindow({ platform, state, active, title, onMinimize, onToggleMaximize, onClose, onActivate, navOpen, onToggleNav, onSideBlank, nav, onSideAction, pages = {}, navBack, sideExtra, version, titleCenter, titleEnd, cover, covered = false, coverBar, children }, ref) {
+export const DesktopWindow = forwardRef<HTMLDivElement, DesktopWindowProps>(function DesktopWindow({ platform, state, active, title, onMinimize, onToggleMaximize, onClose, onActivate, navOpen, fullWidth, onSideBlank, nav, onSideAction, pages = {}, navBack, sideExtra, version, titleCenter, children }, ref) {
     useEffect(quietActivationFocus, []);
     const navState = useNavCollapse(navOpen);
     const [expanding, setExpanding] = useState(false);
@@ -109,9 +105,6 @@ export const DesktopWindow = forwardRef<HTMLDivElement, DesktopWindowProps>(func
     const center = (<div className="win__title-center" role="status" data-shown={titleCenter ? '' : undefined} aria-hidden={!titleCenter || undefined}>
       {lastCenter.current}
     </div>);
-    const navToggle = (<Button variant="ghost" size="sm" iconOnly className="win__nav-toggle" aria-label={navOpen ? tr('收起导航栏') : tr('展开导航栏')} aria-expanded={navOpen} aria-controls="win-nav" onClick={onToggleNav}>
-      <Icon name={platform === 'mac' ? 'sidebar' : 'menu'}/>
-    </Button>);
     const backBar = (b: NonNullable<DesktopWindowProps['navBack']>) => (<span className="win__nav-back" key="back">
       <Tooltip interactive={false} content={b.label} placement="bottom">
         <Button variant="ghost" size="sm" iconOnly className="win__nav-toggle" aria-label={b.label} onClick={b.onBack}>
@@ -125,11 +118,11 @@ export const DesktopWindow = forwardRef<HTMLDivElement, DesktopWindowProps>(func
         lastExtra.current = sideExtra;
     const node = useRef<HTMLDivElement>(null);
     const style = { inset: 'var(--main-gutter, 0px)' } as CSSProperties;
-    return (<div ref={mergeRefs(ref,node)} className="win" data-covered={covered ? '' : undefined} data-platform={platform} data-active={active?'':undefined} data-maximized={state.maximized?'':undefined} style={style} role="dialog" aria-label={title} onPointerDownCapture={onActivate} onFocusCapture={onActivate}>
+    return (<div ref={mergeRefs(ref,node)} className="win" data-platform={platform} data-active={active?'':undefined} data-maximized={state.maximized?'':undefined} style={style} role="dialog" aria-label={title} onPointerDownCapture={onActivate} onFocusCapture={onActivate}>
       {platform === 'mac'
-            ? <MacTitlebar state={state} onMinimize={onMinimize} onToggleMaximize={onToggleMaximize} onClose={onClose} extra={navToggle} center={center} end={titleEnd} coverBar={coverBar}/>
-            : <WinTitlebar state={state} onMinimize={onMinimize} onToggleMaximize={onToggleMaximize} onClose={onClose} extra={navBack ? backBar(navBack) : <>{navToggle}<Lockup /></>} center={center} end={titleEnd} coverBar={coverBar}/>}
-      <div className="win__body" inert={covered}>
+            ? <MacTitlebar state={state} onMinimize={onMinimize} onToggleMaximize={onToggleMaximize} onClose={onClose} center={center}/>
+            : <WinTitlebar state={state} onMinimize={onMinimize} onToggleMaximize={onToggleMaximize} onClose={onClose} extra={navBack ? backBar(navBack) : <span className="win__lockup">KVM Lite</span>} center={center}/>}
+      <div className="win__body">
         
         <aside id="win-nav" className="win__side" onClick={e => { if (!(e.target as Element).closest('button, a, input, label, [role="slider"], [role="radio"], [data-ctx]')) onSideBlank?.(); }} data-open={navOpen ? '' : undefined} data-expanding={expanding ? '' : undefined} onTransitionEnd={(e) => { navState.onTransitionEnd(e); if (navOpen && e.propertyName === 'width' && e.target === e.currentTarget)
         setExpanding(false); }}>
@@ -165,26 +158,10 @@ export const DesktopWindow = forwardRef<HTMLDivElement, DesktopWindowProps>(func
             {version && <span className="win__side-ver" aria-label={tr('版本 {0}', version)}>v{version}</span>}
           </div>
         </aside>
-        <div className="win__content">{children}</div>
+        {!fullWidth && <div className="win__content">{children}</div>}
       </div>
-      {cover}
     </div>);
 });
-function Lockup() {
-    return (<svg className="win__lockup" viewBox="0 0 226 80" role="img" aria-label="Oink">
-      <g transform="translate(8 9.5)">
-        <path className="brand-tail" d="M20.5 32C20.5 46 31 54.5 45 54.5A9.5 9.5 0 1 0 36.3 41.2" fill="none" strokeWidth="5.5" strokeLinecap="round"/>
-        <path className="win__lockup-ink" d="M9 6V39L33.5 29.5Q23.5 15.5 9 6Z" strokeWidth="5" strokeLinejoin="round"/>
-      </g>
-      <g className="win__lockup-word" transform="translate(88 17) scale(0.72)" fill="none" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="32" cy="32" r="26.5"/>
-        <path d="M79.5 25.5V58.5"/>
-        <circle className="win__lockup-dot" cx="79.5" cy="7" r="6.8"/>
-        <path d="M102.5 25.5V58.5M102.5 38.5a13 13 0 0 1 26 0V58.5"/>
-        <path d="M151.5 5.5V58.5M151.5 44L172 25.5M159.5 37.5L174.5 58.5"/>
-      </g>
-    </svg>);
-}
 interface BarProps {
     state: WindowState;
     onMinimize: () => void;
@@ -192,10 +169,8 @@ interface BarProps {
     onClose: () => void;
     extra?: ReactNode;
     center?: ReactNode;
-    end?: ReactNode;
-    coverBar?: ReactNode;
 }
-function MacTitlebar({ state, onMinimize, onToggleMaximize, onClose, extra, center, end, coverBar }: BarProps) {
+function MacTitlebar({ state, onMinimize, onToggleMaximize, onClose, extra, center }: BarProps) {
     const bar = useRef<HTMLDivElement>(null);
     const offset = useTrafficLightAlignment(bar);
     return (<div ref={bar} className="win__titlebar" style={{'--native-controls-offset': `${offset}px`} as CSSProperties} data-tauri-drag-region
@@ -225,18 +200,14 @@ function MacTitlebar({ state, onMinimize, onToggleMaximize, onClose, extra, cent
       </div>
       {extra}
       {center}
-      {end != null && <div className="win__title-end">{end}</div>}
-      {coverBar && <div className="win__cover-bar">{coverBar}</div>}
     </div>);
 }
-function WinTitlebar({ state, onMinimize, onToggleMaximize, onClose, extra, center, end, coverBar }: BarProps) {
+function WinTitlebar({ state, onMinimize, onToggleMaximize, onClose, extra, center }: BarProps) {
     return (<div className="win__titlebar" data-tauri-drag-region onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest('button'))
         onToggleMaximize(); }}>
       
       {extra}
       {center}
-      {end != null && <div className="win__title-end">{end}</div>}
-      {coverBar && <div className="win__cover-bar">{coverBar}</div>}
       <div className="win-caps">
         <button type="button" className="win-cap" aria-label={tr('最小化')} onClick={onMinimize}>
           <svg viewBox="0 0 10 10" aria-hidden><path d="M0 5.5h10"/></svg>
@@ -253,29 +224,4 @@ function WinTitlebar({ state, onMinimize, onToggleMaximize, onClose, extra, cent
         </button>
       </div>
     </div>);
-}
-export function AppIcon({ platform, size }: {
-    platform: Platform;
-    size: number;
-}) {
-    if (platform === 'win') {
-        return (<svg className="app-icon app-icon--win" viewBox="8 8 240 240" width={size} height={size} aria-hidden>
-        <rect x="8" y="8" width="240" height="240" rx="44" fill="#1B1E28"/>
-        <g transform="translate(22.4 22.4) scale(3.3)">
-          <g transform="translate(0 1.5)">
-            <path d="M20.5 32C20.5 46 31 54.5 45 54.5A9.5 9.5 0 1 0 36.3 41.2" fill="none" className="brand-tail" strokeWidth="5.5" strokeLinecap="round"/>
-            <path d="M9 6V39L33.5 29.5Q23.5 15.5 9 6Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="5" strokeLinejoin="round"/>
-          </g>
-        </g>
-      </svg>);
-    }
-    return (<svg className="app-icon app-icon--mac" viewBox="100 100 824 824" width={size} height={size} aria-hidden>
-      <rect x="100" y="100" width="824" height="824" rx="185" fill="#1B1E28"/>
-      <g transform="translate(216 216) scale(9.25)">
-        <g transform="translate(0 1.5)">
-          <path d="M20.5 32C20.5 46 31 54.5 45 54.5A9.5 9.5 0 1 0 36.3 41.2" fill="none" className="brand-tail" strokeWidth="5.5" strokeLinecap="round"/>
-          <path d="M9 6V39L33.5 29.5Q23.5 15.5 9 6Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="5" strokeLinejoin="round"/>
-        </g>
-      </g>
-    </svg>);
 }

@@ -7,26 +7,23 @@ fn options(data_dir: &std::path::Path) -> NodeOptions {
         input: Arc::new(FakeInput::new()),
         displays: Vec::new(),
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: false,
-        cursor_trail: false,
+        native_surfaces: false,
     }
 }
 
 #[test]
 fn user_profile_installs_everything_and_prelogin_only_network_routing_display_input() {
     let user = Profile::User.components();
-    assert!(user.content && user.audio && user.companions && user.pairing && user.reports && user.create_identity);
+    assert!(user.audio && user.companions && user.pairing && user.create_identity);
     let prelogin = Profile::Prelogin.components();
     assert_eq!(
         prelogin,
         Components {
-            content: false,
             audio: false,
             companions: false,
             pairing: false,
-            reports: false,
             create_identity: false,
         }
     );
@@ -41,23 +38,17 @@ fn prelogin_offer_keeps_the_v1_baseline_and_drops_components_it_does_not_install
         "oink.relay/1",
         "oink.input.relative/1",
         "oink.pointer.move-hidden/1",
-        "oink.layout.arrangement/1",
     ]) {
         assert!(offer.capabilities.iter().any(|c| c == required), "{required}");
     }
-    for absent in oink_clipboard::negotiation::CAPABILITIES
-        .iter()
-        .filter(|c| **c != "oink.clipboard/1")
-        .chain(oink_audio::negotiation::CAPABILITIES)
-        .chain(&[
-            "oink.pairing/1",
-            "oink.wallpaper/1",
-            "oink.layout.projection/1",
-            "oink.layout.profiles/3",
-            "oink.notify/1",
-            "oink.input.trail/1",
-        ])
-    {
+    for absent in oink_audio::negotiation::CAPABILITIES.iter().chain(&[
+        "oink.pairing/1",
+        "oink.wallpaper/1",
+        "oink.layout.projection/1",
+        "oink.layout.profiles/3",
+        "oink.notify/1",
+        "oink.input.trail/1",
+    ]) {
         assert!(!offer.capabilities.iter().any(|c| c == absent), "{absent}");
     }
     assert!(offer.audio.is_empty());
@@ -87,10 +78,7 @@ async fn prelogin_node_runs_without_content_audio_companions_or_reports() {
     assert!(node.links().is_ok());
     assert!(node.input_thread().is_ok());
     assert!(node.link_config().is_ok());
-    assert!(node.inner.diagnostics.get().is_some());
     assert!(node.inner.audio.get().is_none());
-    assert!(node.inner.dnd.get().is_none());
-    assert!(node.inner.clip.get().is_none());
     assert!(node.inner.prelogin_export.get().is_none());
     assert!(!home.path().join("reports").exists());
     node.shutdown().await;

@@ -24,7 +24,6 @@ pub struct ButtonRefusal {
     pub holder: DeviceId,
     pub holds: [Option<ButtonHold>; 32],
     pub omitted: u32,
-    pub dnd_leaving: bool,
 }
 
 #[derive(Default)]
@@ -63,7 +62,7 @@ impl Router {
         }
         // All input/control entry points already set this supplied monotonic clock.
         // No system clock, platform sampling or correction belongs in the router.
-        let now = self.dnd.now;
+        let now = self.input_time;
         if self
             .button_diagnostics
             .last_refusal
@@ -79,7 +78,6 @@ impl Router {
             holder: self.holder,
             holds: [None; 32],
             omitted: 0,
-            dnd_leaving: self.dnd_leaving(),
         };
         let local = self
             .buttons
@@ -264,7 +262,6 @@ mod tests {
                             }]
                         );
                         assert_eq!(record.omitted, 0);
-                        assert!(!record.dnd_leaving);
                     }
                     drop(records);
                     press(&mut r, false, 1_000_110);

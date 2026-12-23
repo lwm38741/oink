@@ -90,7 +90,7 @@ export function Signal({ latency, offline }: {
       {offline && <path className="dev-signal__slash" d="M1.5 1.5 12.5 12"/>}
     </svg>);
 }
-export type GlyphName = 'screen' | 'game' | 'mouse' | 'keyboard' | 'clipboard' | 'speaker' | 'microphone';
+export type GlyphName = 'screen' | 'game' | 'mouse' | 'keyboard' | 'speaker' | 'microphone';
 export function Glyph({ name, waves = 0, muted = false }: {
     name: GlyphName;
     waves?: number;
@@ -118,11 +118,6 @@ export function Glyph({ name, waves = 0, muted = false }: {
             return (<svg viewBox="0 0 16 16" aria-hidden>
           <rect x="1.2" y="3.7" width="13.6" height="8.6" rx="1.7"/>
           <path d="M4 6.7h.01M6.7 6.7h.01M9.3 6.7h.01M12 6.7h.01M5.2 9.4h5.6"/>
-        </svg>);
-        case 'clipboard':
-            return (<svg viewBox="0 0 16 16" aria-hidden>
-          <path d="M5.6 2.9H4.4a1.7 1.7 0 0 0-1.7 1.7v8.2a1.7 1.7 0 0 0 1.7 1.7h7.2a1.7 1.7 0 0 0 1.7-1.7V4.6a1.7 1.7 0 0 0-1.7-1.7h-1.2"/>
-          <rect x="5.6" y="1.6" width="4.8" height="2.6" rx="1"/>
         </svg>);
         case 'microphone':
             // Match the mouse silhouette bounds (7.6 × 12.6) in the shared 16px viewport.

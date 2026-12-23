@@ -6,14 +6,9 @@
 pub(crate) mod lifecycle_tests;
 
 pub mod audio;
-pub mod clipboard;
-pub mod diagnostics;
-pub mod dnd;
+
 pub mod input;
 pub mod machine;
-pub mod projection;
-pub mod wallpaper;
-pub(crate) mod wire;
 
 use oink_foundation::DeviceId;
 use oink_network::link::{InboundLow, InboundStream, LinkId, LinkLost, StreamClosed, StreamId};
@@ -41,46 +36,16 @@ pub struct StreamRule {
     pub opens: OpenWhen,
 }
 
-pub const RULES: [StreamRule; 8] = [
-    StreamRule {
-        kind: StreamKind::LayoutProfilesV3,
-        obeys_pause: false,
-        opens: OpenWhen::PerSend,
-    },
-    StreamRule {
-        kind: StreamKind::Projection,
-        obeys_pause: false,
-        opens: OpenWhen::FirstUse,
-    },
+pub const RULES: [StreamRule; 2] = [
     StreamRule {
         kind: StreamKind::Input,
         obeys_pause: true,
         opens: OpenWhen::Allowed,
     },
     StreamRule {
-        kind: StreamKind::Clipboard,
-        obeys_pause: true,
-        opens: OpenWhen::FirstUse,
-    },
-    StreamRule {
         kind: StreamKind::Audio,
         obeys_pause: true,
         opens: OpenWhen::FirstUse,
-    },
-    StreamRule {
-        kind: StreamKind::Diagnostics,
-        obeys_pause: false,
-        opens: OpenWhen::FirstUse,
-    },
-    StreamRule {
-        kind: StreamKind::Wallpaper,
-        obeys_pause: true,
-        opens: OpenWhen::PerSend,
-    },
-    StreamRule {
-        kind: StreamKind::Dnd,
-        obeys_pause: true,
-        opens: OpenWhen::PerSend,
     },
 ];
 

@@ -1,5 +1,4 @@
 //! Windows handles remain thread-owned; none are borrowed across worker lifetimes.
-mod auto_unlock;
 pub mod backend;
 mod backend_stop;
 mod broker;
@@ -105,7 +104,6 @@ pub fn run() -> io::Result<()> {
             logs::finish(logs::Role::Service, broker::run())
         }
         // One-shot installer step: stderr only (the MSI log captures it).
-        [arg] if arg == "--unregister-credential-provider" => auto_unlock::unregister(),
         [arg, pid] if arg == "--helper" => {
             let parent = pid.parse().map_err(|_| denied())?;
             let role = logs::Role::Helper { session: session()? };

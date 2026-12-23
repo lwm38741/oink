@@ -4,57 +4,15 @@ use tauri::{AppHandle, Manager};
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShellError {
-    InvalidAttributionPath,
-    AttributionUnavailable,
     InvalidUrl,
     OpenUrlFailed,
     OpenFolderFailed,
-    CacheUnavailable,
     QuitFailed,
     LogLevelUnavailable,
     #[cfg(target_os = "macos")]
     StatusIconOwnedByBackend,
     #[cfg(windows)]
     StatusIconUnavailable,
-}
-
-pub fn attribution_path(path: &str) -> Option<&std::path::Path> {
-    let allowed = matches!(
-        path,
-        "third-party-licenses.json" | "THIRD_PARTY_LICENSES.md" | "NOTICE" | "LICENSE" | "LICENSE-ADDITIONAL-TERMS.md"
-    ) || (path.starts_with("licenses/texts/") && path.ends_with(".txt"));
-    let path = std::path::Path::new(path);
-    (allowed && path.components().all(|p| matches!(p, std::path::Component::Normal(_)))).then_some(path)
-}
-
-#[tauri::command]
-pub async fn read_attribution(app: AppHandle, path: String) -> Result<String, ShellError> {
-    let path = attribution_path(&path).ok_or(ShellError::InvalidAttributionPath)?;
-    #[cfg(target_os = "macos")]
-    let root = {
-        let exe = std::env::current_exe().map_err(|_| ShellError::AttributionUnavailable)?;
-        // The UI is Contents/Helpers/Oink.app/Contents/MacOS/oink.
-        // Attribution is shared once in the outer application's Resources.
-        exe.ancestors()
-            .nth(5)
-            .ok_or(ShellError::AttributionUnavailable)?
-            .join("Resources")
-    };
-    #[cfg(windows)]
-    let root = app
-        .path()
-        .resource_dir()
-        .map_err(|_| ShellError::AttributionUnavailable)?;
-    let _ = app;
-    let file = root.join(path);
-    // Packaged assets are read-only. Canonical containment also rejects symlink
-    // escapes without giving the frontend a general filesystem command.
-    let root = root.canonicalize().map_err(|_| ShellError::AttributionUnavailable)?;
-    let file = file.canonicalize().map_err(|_| ShellError::AttributionUnavailable)?;
-    if !file.starts_with(root) {
-        return Err(ShellError::InvalidAttributionPath);
-    }
-    std::fs::read_to_string(file).map_err(|_| ShellError::AttributionUnavailable)
 }
 
 fn open_external(target: &std::ffi::OsStr) -> Result<(), ()> {
@@ -117,15 +75,6 @@ pub async fn open_folder(path: std::path::PathBuf) -> Result<(), ShellError> {
 }
 
 #[tauri::command]
-pub async fn open_cache_folder() -> Result<(), ShellError> {
-    let path = oink_foundation::paths::cache_dir();
-    std::fs::create_dir_all(&path).map_err(|_| ShellError::CacheUnavailable)?;
-    open_folder(path).await
-}
-
-/// Apply the committed preference to this process's ordinary logs. D1's hook
-/// accepts only the six product levels and leaves diagnostics independent.
-#[tauri::command]
 pub fn shell_set_log_level(level: String) -> Result<(), ShellError> {
     oink_agent::logs::set_level(&level).map_err(|_| ShellError::LogLevelUnavailable)
 }
@@ -148,28 +97,7 @@ pub fn shell_set_status_icon(app: AppHandle, visible: bool) -> Result<(), ShellE
 
 #[tauri::command]
 pub async fn shell_quit(app: AppHandle) -> Result<(), ShellError> {
-    // An uninstall preparation error can leave its error window alive after
-    // stopping the backend. Explicit Quit must not call that dead endpoint.
     if oink_agent::instance::is_running(&oink_foundation::paths::data_dir()) == Some(false) {
-        app.exit(0);
-        return Ok(());
-    }
-    #[cfg(target_os = "macos")]
-    if app
-        .state::<crate::app::Backend>()
-        .uninstalling
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        let data = oink_foundation::paths::data_dir();
-        if !tauri::async_runtime::spawn_blocking(move || {
-            oink_agent::host::stop_backend(&data, std::time::Duration::from_secs(15))
-        })
-        .await
-        .map_err(|_| ShellError::QuitFailed)?
-        .map_err(|_| ShellError::QuitFailed)?
-        {
-            return Err(ShellError::QuitFailed);
-        }
         app.exit(0);
         return Ok(());
     }
@@ -182,64 +110,6 @@ pub async fn shell_quit(app: AppHandle) -> Result<(), ShellError> {
     }
     app.exit(0);
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-#[tauri::command]
-pub async fn shell_uninstall(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-    messages: crate::uninstall::Messages,
-) -> Result<(), crate::uninstall::Failure> {
-    if window.label() != "main" {
-        return Err(crate::uninstall::Step::InstalledApp.into());
-    }
-    let state = app.state::<crate::app::Backend>();
-    let remote = state
-        .remote
-        .clone()
-        .ok_or(crate::uninstall::Failure::from(crate::uninstall::Step::StopBackend))?;
-    let active = state.uninstalling.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        crate::uninstall::preparing(&active, || crate::uninstall::start(&remote, messages))
-    })
-    .await
-    .map_err(|_| crate::uninstall::Failure::from(crate::uninstall::Step::Finalizer))?;
-    if let Err(step) = result {
-        tracing::warn!(?step, "uninstall preparation failed; normal quit handling restored");
-        return Err(step);
-    }
-    app.exit(0);
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn attribution_reads_only_named_packaged_assets() {
-        for path in [
-            "third-party-licenses.json",
-            "THIRD_PARTY_LICENSES.md",
-            "NOTICE",
-            "LICENSE",
-            "LICENSE-ADDITIONAL-TERMS.md",
-            "licenses/texts/mit.txt",
-        ] {
-            assert!(attribution_path(path).is_some());
-        }
-        for path in [
-            "../device.key",
-            "/tmp/NOTICE",
-            "licenses/texts/../../device.key.txt",
-            "licenses/texts/../secret.txt",
-            "settings.json",
-            "docs/other.md",
-            "https://example.com",
-        ] {
-            assert!(attribution_path(path).is_none(), "{path}");
-        }
-    }
 }
 
 /// Alignment feedback belongs to the UI process; Windows has no general

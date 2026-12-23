@@ -1,6 +1,6 @@
 //! Measurement projections shared by the source and UI state comparators.
 //! Clocks/counters never decide whether a semantic state event is published.
-use crate::api::{AudioStatistics, DeviceAudioStatistics, DiagnosticRecorderStatus, DiagnosticStatistics, GroupView};
+use crate::api::{AudioStatistics, DeviceAudioStatistics, GroupView};
 use oink_audio::DeviceAudioState;
 use oink_audio::Status;
 
@@ -58,17 +58,6 @@ pub(crate) fn audio_state(value: &Status) -> Status {
     state
 }
 
-pub(crate) fn diagnostic_state(value: &DiagnosticRecorderStatus) -> DiagnosticRecorderStatus {
-    DiagnosticRecorderStatus {
-        enabled: value.enabled,
-        configured_enabled: value.configured_enabled,
-        suspended: value.suspended,
-        recovering: value.recovering,
-        limit_bytes: value.limit_bytes,
-        ..Default::default()
-    }
-}
-
 impl From<&Status> for AudioStatistics {
     fn from(value: &Status) -> Self {
         Self {
@@ -95,22 +84,6 @@ impl From<&Status> for AudioStatistics {
                     receivers: report.state.receivers.clone(),
                 })
                 .collect(),
-        }
-    }
-}
-impl From<&DiagnosticRecorderStatus> for DiagnosticStatistics {
-    fn from(value: &DiagnosticRecorderStatus) -> Self {
-        Self {
-            bytes: value.bytes,
-            queued: value.queued,
-            dropped: value.dropped,
-            errors: value.errors,
-            segments: value.segments,
-            oldest_utc_us: value.oldest_utc_us,
-            newest_utc_us: value.newest_utc_us,
-            corrupt_segments: value.corrupt_segments,
-            discarded_segments: value.discarded_segments,
-            evicted_segments: value.evicted_segments,
         }
     }
 }

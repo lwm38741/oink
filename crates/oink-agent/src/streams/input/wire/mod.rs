@@ -21,26 +21,17 @@ impl PeerAdmission {
     pub fn relative(&self) -> bool {
         self.agreement.contains("oink.input.relative/1")
     }
-    pub fn drag(&self) -> bool {
-        self.agreement.contains("oink.drag/1")
-    }
     pub fn contacts(&self) -> bool {
         self.agreement.contains("oink.input.contacts/1")
     }
     pub fn opening_len(&self) -> usize {
-        3 + usize::from(self.relative()) + usize::from(self.drag())
+        3 + usize::from(self.relative())
     }
     pub fn opening_index(&self, index: usize) -> Option<usize> {
-        [
-            Some(0),
-            Some(1),
-            Some(2),
-            self.relative().then_some(3),
-            self.drag().then_some(4),
-        ]
-        .into_iter()
-        .flatten()
-        .nth(index)
+        [Some(0), Some(1), Some(2), self.relative().then_some(3)]
+            .into_iter()
+            .flatten()
+            .nth(index)
     }
     fn context(&self, datagram: bool) -> Context<'_> {
         Context {
@@ -79,13 +70,10 @@ impl PeerAdmission {
             .is_ok()
     }
 }
-// Keep ordinary input decoding allocation-free; deferred records are the rare path.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Decoded {
     Retired,
     Packet(Packet),
-    /// Drag inventories and attachment declarations stay retained until their ordinary owner consumes them.
-    Deferred(v1::Message),
 }
 
 pub(crate) fn decode(bytes: &[u8], peer: &PeerAdmission, datagram: bool) -> v1::Result<Decoded> {
@@ -106,28 +94,12 @@ pub(crate) fn decode(bytes: &[u8], peer: &PeerAdmission, datagram: bool) -> v1::
     }
     let message = frame.decode()?;
     match message {
-        v1::Message::DndNotice(_) => Ok(Decoded::Deferred(message)),
-        v1::Message::AttachmentHead(ref head) => {
-            if head.header()?.variant()? != v1::schema::Open::Known(v1::dto::AttachmentKind::Drag) {
-                return Err(v1::ErrorCode::InvalidChannel.into());
-            }
-            Ok(Decoded::Deferred(message))
-        }
-        v1::Message::AttachmentResult(ref result) => {
-            if result.kind()? != v1::dto::AttachmentKind::Drag {
-                return Err(v1::ErrorCode::InvalidChannel.into());
-            }
-            Ok(Decoded::Deferred(message))
-        }
         _ if (0x0100..=0x010f).contains(&frame.header.type_id)
-            || matches!(
-                frame.header.type_id,
-                0x1300 | 0x1301 | 0x1302 | 0x1303 | 0x1304 | 0x1305 | 0x0111
-            ) =>
+            || matches!(frame.header.type_id, 0x1300 | 0x1301 | 0x1302 | 0x0111) =>
         {
             control::decode(message).map(|value| Decoded::Packet(Packet::Control(value)))
         }
-        _ => crate::dnd::wire::decode(message).map(|value| Decoded::Packet(Packet::Dnd(value))),
+        _ => Err(v1::ErrorCode::InvalidChannel.into()),
     }
 }
 pub(crate) fn encode(message: &Packet, out: &mut [u8]) -> v1::Result<usize> {
@@ -135,7 +107,6 @@ pub(crate) fn encode(message: &Packet, out: &mut [u8]) -> v1::Result<usize> {
         Packet::Input(input) => input::encode(input, None, out),
         Packet::TimedInput { time, input } => input::encode(input, Some(*time), out),
         Packet::Control(value) => encode_wire(&control::encode(value)?, out),
-        Packet::Dnd(value) => encode_wire(&crate::dnd::wire::encode(value)?, out),
     }
 }
 pub(crate) fn encode_wire(message: &v1::Message, out: &mut [u8]) -> v1::Result<usize> {
@@ -147,10 +118,6 @@ pub(crate) fn supported(message: &Packet, peer: &PeerAdmission) -> bool {
     let capability = match message {
         Packet::Input(input) | Packet::TimedInput { input, .. } => return input_supported(input, peer),
         Packet::Control(ControlMsg::GameMode { .. } | ControlMsg::SetGameMode { .. }) => "oink.input.relative/1",
-        Packet::Control(ControlMsg::CursorTrail { .. } | ControlMsg::CursorTrailHandoff { .. }) => "oink.input.trail/1",
-        Packet::Dnd(_) => "oink.drag/1",
-        Packet::Control(ControlMsg::UnlockQuery { .. } | ControlMsg::UnlockReply { .. }) => "oink.auto-unlock/1",
-        Packet::Control(ControlMsg::SyncUnlock { .. }) => "oink.auto-unlock.sync/1",
         Packet::Control(ControlMsg::LocalClick { .. }) => "oink.focus.local-click/1",
         Packet::Control(ControlMsg::MovePointer { .. }) => "oink.pointer.move/1",
         Packet::Control(ControlMsg::MovePointerEnter { .. }) => "oink.pointer.move-hidden/1",
@@ -397,7 +364,7 @@ mod retirement_tests {
 mod dispatch_tests {
     use super::*;
     use oink_foundation::{DeviceId, Point};
-    use oink_routing::control::{EntryProtection, FocusLock, FocusScope, GameMode, TrailContinuation};
+    use oink_routing::control::{EntryProtection, FocusLock, FocusScope, GameMode};
     use std::collections::BTreeSet;
 
     fn samples() -> Vec<ControlMsg> {
@@ -419,12 +386,6 @@ mod dispatch_tests {
             locked: true,
         };
         vec![
-            ControlMsg::UnlockQuery { epoch: 1 },
-            ControlMsg::SyncUnlock { epoch: 1 },
-            ControlMsg::UnlockReply {
-                epoch: 1,
-                unlocked: true,
-            },
             ControlMsg::LocalClick {
                 epoch: 1,
                 holder: device,
@@ -479,20 +440,7 @@ mod dispatch_tests {
                 holder: device,
                 scope: scope.clone(),
             },
-            ControlMsg::CursorTrail { active: true },
             ControlMsg::UserActivity,
-            ControlMsg::CursorTrailHandoff {
-                epoch: 1,
-                sources: vec![device],
-                state: TrailContinuation {
-                    shown_secs: 0.,
-                    size_scale: 1.,
-                    native_units_per_reference: 1.,
-                    emit_carry: 0.,
-                    heading: Point::new(1., 0.),
-                    points: vec![],
-                },
-            },
             ControlMsg::InputCapability {
                 controllable: true,
                 touchpad_contacts: None,
@@ -553,35 +501,9 @@ mod dispatch_tests {
             .filter(|m| m.routes.iter().any(|r| r.kind == 3))
             .filter(|m| !(0x0201..=0x02ff).contains(&m.id))
             .filter(|m| !m.name.starts_with("Dnd") && !m.name.starts_with("Attachment"))
+            .filter(|m| !matches!(m.id, 0x0109 | 0x010b | 0x1303..=0x1305))
             .map(|m| m.id)
             .collect();
         assert_eq!(covered, registered);
-    }
-
-    #[test]
-    fn sync_unlock_is_never_sent_to_a_peer_without_the_capability() {
-        let admission = |capabilities: &[&str]| PeerAdmission {
-            boot: Boot {
-                device_id: DeviceId([1; 32]),
-                nonce: [1; 16],
-            },
-            link: oink_network::link::LinkId(1),
-            agreement: Arc::new(Agreement::new(capabilities.iter().map(|s| s.to_string())).unwrap()),
-        };
-        let base = [
-            "oink.core/1",
-            "oink.group/1",
-            "oink.input/1",
-            "oink.clipboard/1",
-            "oink.low/1",
-            "oink.auto-unlock/1",
-        ];
-        let old = admission(&base);
-        let new = admission(&[&base[..], &["oink.auto-unlock.sync/1"]].concat());
-        let sync = Packet::Control(ControlMsg::SyncUnlock { epoch: 1 });
-        assert!(!supported(&sync, &old));
-        assert!(supported(&sync, &new));
-        // The challenge pair keeps its own, older capability.
-        assert!(supported(&Packet::Control(ControlMsg::UnlockQuery { epoch: 1 }), &old));
     }
 }

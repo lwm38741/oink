@@ -55,7 +55,6 @@ oink-network = { path = ".", features = ["test-support"] }
 oink-foundation = { workspace = true, features = ["test-storage-retries"] }
 tokio = { workspace = true, features = ["test-util"] }
 oink-audio.workspace = true
-oink-clipboard.workspace = true
 blake3 = "1"
 tracing-subscriber.workspace = true
 tempfile = "3"

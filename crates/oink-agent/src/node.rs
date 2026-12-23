@@ -6,18 +6,16 @@ mod card_projection;
 mod main_commands;
 mod notifications;
 mod observers;
-mod power;
+
 #[cfg(all(test, debug_assertions))]
 mod profile_tests;
 #[cfg(all(test, debug_assertions))]
 mod startup_store_tests;
 use crate::api::{self, ApiEvent, EventSink, SubscriptionId};
-use crate::clip::ClipHandle;
 use crate::config::AgentConfig;
 use crate::layout_sync::{Source, Version};
 use crate::threads::input::Environment;
 use anyhow::Context as _;
-use oink_clipboard::ClipboardBackend;
 use oink_display::{DisplayBackend, layout::Layout};
 use oink_foundation::{DeviceId, display::DisplayInfo, snapshot::Snapshot};
 use oink_input::{InputBackend, InputPermissions, PermissionState};
@@ -45,15 +43,12 @@ pub enum Profile {
 /// The components a [`Profile`] installs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Components {
-    /// Clipboard, drag and drop, file cache and Cloud Files.
-    pub content: bool,
     pub audio: bool,
-    /// Layout projection/preview, wallpaper, layout profiles, notifications.
+    /// Native notifications.
     pub companions: bool,
     /// Pairing with devices outside the roster.
     pub pairing: bool,
-    /// Telemetry/crash report store and uploads.
-    pub reports: bool,
+
     /// A missing identity may be created (never for the pre-login backend).
     pub create_identity: bool,
 }
@@ -61,19 +56,17 @@ impl Profile {
     pub(crate) fn components(self) -> Components {
         match self {
             Self::User => Components {
-                content: true,
                 audio: true,
                 companions: true,
                 pairing: true,
-                reports: true,
+
                 create_identity: true,
             },
             Self::Prelogin => Components {
-                content: false,
                 audio: false,
                 companions: false,
                 pairing: false,
-                reports: false,
+
                 create_identity: false,
             },
         }
@@ -86,13 +79,12 @@ pub struct NodeOptions {
     pub input: Arc<dyn InputBackend>,
     pub displays: Vec<DisplayInfo>,
     pub display_backend: Option<Arc<dyn DisplayBackend>>,
-    pub clipboard: Option<Arc<dyn ClipboardBackend>>,
     /// Apply callback-originated modes before capture returns when no native
     /// mode call is already in flight; other modes retain injection queue order.
     pub mode_switch_in_callback: bool,
     pub capture_reports_key_repeat: bool,
-    /// 在本机屏幕上绘制光标定位拖尾（平台实现才有，测试用 `false`）。
-    pub cursor_trail: bool,
+    /// Enable native overlays and app appearance tracking.
+    pub native_surfaces: bool,
 }
 
 impl std::fmt::Debug for NodeOptions {
@@ -114,32 +106,22 @@ impl NodeOptions {
         let input = oink_input::platform_backend().map_err(|e| anyhow::anyhow!("输入 backend：{e}"))?;
         let display = oink_display::platform_backend().map_err(|e| anyhow::anyhow!("显示器 backend：{e}"))?;
         let displays = display.displays().map_err(|e| anyhow::anyhow!("枚举显示器：{e}"))?;
-        let clipboard = match oink_clipboard::platform_backend() {
-            Ok(c) => Some(Arc::from(c)),
-            Err(e) => {
-                tracing::warn!(%e, "剪贴板 backend 不可用");
-                None
-            }
-        };
         Ok(Self {
             net,
             input: Arc::from(input),
             displays,
             display_backend: Some(Arc::from(display)),
-            clipboard,
             // macOS、Windows backend 都把系统的自动重复作为再一次按下上报（重复只在源机产生），
             // 都支持在截获回调里切换模式。
             mode_switch_in_callback: true,
             capture_reports_key_repeat: true,
-            cursor_trail: true,
+            native_surfaces: true,
         })
     }
 }
 pub(crate) struct Inner {
     pub(crate) applied_hotkeys: Mutex<Option<Vec<crate::api::Hotkey>>>,
-    pub(crate) reports: crate::telemetry::Owner,
 
-    pub(crate) update: Mutex<crate::update::Controller>,
     pub(crate) links: OnceLock<oink_network::link::LinkLayer>,
     pub(crate) group: OnceLock<crate::config_module::ConfigModule>,
     pub(crate) input: OnceLock<Arc<crate::threads::input::InputThread>>,
@@ -149,14 +131,12 @@ pub(crate) struct Inner {
     network: NetworkConfig,
     startup: tokio::sync::Mutex<()>,
     pub(crate) group_unreadable: Mutex<Option<String>>,
-    clipboard_backend: Option<Arc<dyn ClipboardBackend>>,
     pub(crate) display_backend: Option<Arc<dyn DisplayBackend>>,
     initial_displays: Vec<DisplayInfo>,
     pub(crate) input_settings: Arc<Snapshot<oink_routing::RoutingSettings>>,
     input_environment: Arc<Snapshot<Environment>>,
-    cursor_trail: OnceLock<oink_locator::CursorTrail>,
     notifications: Mutex<notifications::Notifications>,
-    power: Mutex<power::Power>,
+
     native_surfaces: bool,
     system_dark: AtomicBool,
     pub(crate) native_services: bool,
@@ -166,19 +146,9 @@ pub(crate) struct Inner {
     ordinary_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     main_commands: OnceLock<crate::threads::MainSender>,
     pub(crate) audio: OnceLock<crate::audio::LinkHandle>,
-    pub(crate) dnd: OnceLock<crate::dnd::LinkHandle>,
-    pub(crate) input_trace: OnceLock<Arc<crate::diagnostics::input_trace::InputTrace>>,
-    pub(crate) diagnostics: OnceLock<crate::diagnostics::collection::Collector>,
+
     /// Wakes the pre-login snapshot export (Windows user backend only).
     pub(crate) prelogin_export: OnceLock<Arc<crate::prelogin::ExportTrigger>>,
-    pub clip: std::sync::OnceLock<ClipHandle>,
-    pub(crate) cache: crate::cache::State,
-    #[cfg(target_os = "macos")]
-    pub(crate) file_provider: Mutex<crate::file_provider::State>,
-    #[cfg(target_os = "macos")]
-    pub(crate) file_provider_wake: Arc<tokio::sync::Notify>,
-    #[cfg(target_os = "macos")]
-    pub(crate) file_provider_safety_wake: Arc<tokio::sync::Notify>,
     pub me: DeviceId,
     pub data_dir: PathBuf,
     pub config: Arc<Mutex<AgentConfig>>,
@@ -186,7 +156,7 @@ pub(crate) struct Inner {
     pub(crate) owner_gate: Arc<Mutex<()>>,
     pub(crate) cards: Mutex<crate::device_cards::Projector>,
     pub(crate) controls: Mutex<crate::device_controls::runtime::State>,
-    pub(crate) profiles: crate::layout_profiles::state::State,
+
     input_observation: Mutex<Option<access::InputObservation>>,
 
     sinks: Mutex<Vec<crate::event_delivery::Subscriber>>,
@@ -195,7 +165,7 @@ pub(crate) struct Inner {
     last_overview: Mutex<Option<api::Overview>>,
     last_audio: Mutex<Option<oink_audio::Status>>,
     last_pause: Mutex<Option<api::PauseStatus>>,
-    last_diagnostics: Mutex<Option<api::DiagnosticRecorderStatus>>,
+
     last_launch: Mutex<Option<api::LaunchAtLoginStatus>>,
     last_permissions: Mutex<Option<Vec<api::PermissionItem>>>,
     permission_refresh: AtomicBool,
@@ -204,8 +174,7 @@ pub(crate) struct Inner {
     last_layout: Mutex<Option<api::Layout>>,
     last_input: Mutex<Option<api::InputSettings>>,
     pub(crate) current_alerts: Mutex<Vec<api::Alert>>,
-    pub(crate) quality: Mutex<crate::connection_quality::History>,
-    pub(crate) audio_quality: Mutex<crate::audio_quality::History>,
+
     pub started: Instant,
     #[cfg(all(test, debug_assertions))]
     pub platform_ready: AtomicBool,
@@ -214,9 +183,7 @@ pub(crate) struct Inner {
     #[cfg(test)]
     platform_clock_held: AtomicBool,
     pub rt: tokio::runtime::Handle,
-    pub(crate) projection: crate::projection::State,
-    /// 桌面壁纸缩略图。
-    pub(crate) wallpaper: crate::wallpaper::State,
+
     tasks: Mutex<Vec<JoinHandle<()>>>,
     log_listener: Mutex<Option<u64>>,
     stop: tokio::sync::watch::Sender<bool>,
@@ -292,7 +259,7 @@ impl Node {
     /// The same pre-login assembly against fake platform backends (tests).
     #[cfg(debug_assertions)]
     pub async fn start_prelogin_with_fake_platform(mut opts: NodeOptions) -> anyhow::Result<Self> {
-        opts.cursor_trail = false;
+        opts.native_surfaces = false;
         let node = Self::prepare_profile(opts, false, Profile::Prelogin)?;
         node.start_sharing().await?;
         Ok(node)
@@ -304,17 +271,17 @@ impl Node {
 
     #[cfg(target_os = "macos")]
     pub(crate) async fn start_launch_smoke(opts: NodeOptions) -> anyhow::Result<Self> {
-        // Keep native trail/appearance startup, but never request native audio
-        // recovery, File Provider registration, or desktop capture in packaging.
+        // Keep native overlay/appearance startup, but never request native audio
+        // recovery or desktop capture in packaging.
         Self::start_with_services(opts, false).await
     }
 
     /// Run the real application owners against injected fake platform backends.
-    /// Native audio recovery, power monitoring and File Provider registration are
+    /// Native audio recovery and power monitoring are
     /// disabled explicitly; this development entry point is absent in releases.
     #[cfg(debug_assertions)]
     pub async fn start_with_fake_platform(mut opts: NodeOptions) -> anyhow::Result<Self> {
-        opts.cursor_trail = false;
+        opts.native_surfaces = false;
         Self::start_with_services(opts, false).await
     }
 
@@ -378,43 +345,31 @@ impl Node {
                 .map(|error| error.to_string());
         let settings = config.settings.clone();
         if native_services {
-            oink_clipboard::received::configure(settings.received_files_cleanup);
             crate::microphone_plugin::start();
-            crate::usage_days::start(&data_dir);
         }
-        let native = opts.cursor_trail;
+        let native = opts.native_surfaces;
         let node = Self {
             inner: Arc::new(Inner {
                 applied_hotkeys: Mutex::new(None),
-                reports: if components.reports {
-                    crate::telemetry::Owner::new(&data_dir, config.settings.reports)
-                } else {
-                    crate::telemetry::Owner::offline(&data_dir)
-                },
+
                 links: OnceLock::new(),
                 group: OnceLock::new(),
                 input: OnceLock::new(),
                 audio: OnceLock::new(),
-                dnd: OnceLock::new(),
-                input_trace: OnceLock::new(),
-                diagnostics: OnceLock::new(),
+
                 prelogin_export: OnceLock::new(),
-                clip: OnceLock::new(),
-                cache: crate::cache::State::new(native),
                 input_backend: opts.input,
                 identity,
                 boot,
                 network: opts.net,
                 startup: tokio::sync::Mutex::new(()),
                 group_unreadable: Mutex::new(unreadable),
-                clipboard_backend: opts.clipboard,
                 display_backend: opts.display_backend.clone(),
                 initial_displays: opts.displays,
                 input_settings: Arc::new(Snapshot::new(settings.routing)),
                 input_environment: Arc::new(Snapshot::default()),
-                cursor_trail: OnceLock::new(),
                 notifications: Mutex::default(),
-                power: Mutex::default(),
+
                 system_dark: AtomicBool::new(false),
                 native_surfaces: native,
                 native_services,
@@ -423,14 +378,8 @@ impl Node {
                 capture_reports_key_repeat: opts.capture_reports_key_repeat,
                 ordinary_threads: Mutex::new(Vec::new()),
                 main_commands: OnceLock::new(),
-                #[cfg(target_os = "macos")]
-                file_provider: Mutex::new(crate::file_provider::State::new(&data_dir)),
-                #[cfg(target_os = "macos")]
-                file_provider_wake: Arc::new(tokio::sync::Notify::new()),
-                #[cfg(target_os = "macos")]
-                file_provider_safety_wake: Arc::new(tokio::sync::Notify::new()),
                 me,
-                update: Mutex::new(crate::update::Controller::load(&data_dir)),
+
                 data_dir,
                 config: Arc::new(Mutex::new(config)),
                 owner_gate: Arc::new(Mutex::new(())),
@@ -438,7 +387,7 @@ impl Node {
                     crate::device_cards::Projector::new().map_err(|error| anyhow::anyhow!(error.to_string()))?,
                 ),
                 controls: Mutex::default(),
-                profiles: Default::default(),
+
                 input_observation: Mutex::default(),
                 sinks: Mutex::new(Vec::new()),
                 next_sink: AtomicU64::new(0),
@@ -446,7 +395,7 @@ impl Node {
                 last_overview: Mutex::new(None),
                 last_audio: Mutex::new(None),
                 last_pause: Mutex::new(None),
-                last_diagnostics: Mutex::new(None),
+
                 last_launch: Mutex::new(None),
                 last_permissions: Mutex::new(None),
                 permission_refresh: AtomicBool::new(false),
@@ -455,8 +404,7 @@ impl Node {
                 last_layout: Mutex::new(None),
                 last_input: Mutex::new(None),
                 current_alerts: Mutex::new(Vec::new()),
-                quality: Mutex::default(),
-                audio_quality: Mutex::default(),
+
                 started: Instant::now(),
                 #[cfg(all(test, debug_assertions))]
                 platform_ready: AtomicBool::new(false),
@@ -465,8 +413,7 @@ impl Node {
                 #[cfg(test)]
                 platform_clock_held: AtomicBool::new(false),
                 rt: tokio::runtime::Handle::current(),
-                projection: crate::projection::State::default(),
-                wallpaper: crate::wallpaper::State::new(opts.display_backend),
+
                 tasks: Mutex::new(Vec::new()),
                 log_listener: Mutex::new(None),
                 stop: tokio::sync::watch::channel(false).0,
@@ -478,32 +425,6 @@ impl Node {
         self.inner.me
     }
 
-    pub fn start_platform_dnd(&self) {
-        let _runtime = self.inner.rt.enter();
-        if let Some(handle) = self.inner.dnd.get() {
-            match oink_clipboard::dnd::platform_dnd() {
-                Ok(backend) => {
-                    if let Err(error) = handle.start_backend(self.clone(), backend, self.inner.input_backend.clone()) {
-                        tracing::warn!(%error, "drag backend failed");
-                    }
-                }
-                Err(error) => tracing::info!(%error, "drag and drop unavailable"),
-            }
-        }
-    }
-    /// Attach a drag backend after its event loop is ready; also used by headless scenarios.
-    pub fn start_dnd_backend(&self, backend: Box<dyn oink_clipboard::dnd::DndBackend>) -> anyhow::Result<()> {
-        let _runtime = self.inner.rt.enter();
-        let handle = self
-            .inner
-            .dnd
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("DnD runtime unavailable"))?;
-        handle.start_backend(self.clone(), backend, self.inner.input_backend.clone())
-    }
-    pub fn clipboard(&self) -> Option<&ClipHandle> {
-        self.inner.clip.get()
-    }
     pub fn data_dir(&self) -> &std::path::Path {
         &self.inner.data_dir
     }
@@ -514,16 +435,6 @@ impl Node {
             paths.logs
         } else {
             oink_foundation::paths::StoragePaths::isolated(self.data_dir().into()).logs
-        }
-    }
-
-    /// Cache roots follow platform defaults while explicit test instances stay isolated.
-    pub fn cache_dir(&self) -> PathBuf {
-        let paths = oink_foundation::paths::StoragePaths::current();
-        if paths.data == self.inner.data_dir {
-            paths.cache
-        } else {
-            oink_foundation::paths::StoragePaths::isolated(self.inner.data_dir.clone()).cache
         }
     }
 
@@ -579,11 +490,8 @@ impl Node {
         self.shutdown_for_process_exit().await;
     }
     pub(crate) async fn shutdown_for_process_exit(&self) {
-        self.inner.reports.shutdown();
         self.request_stop();
         self.shutdown_notifications();
-        // The ordinary command owner cancels native DnD before closing its queue.
-        // Keep capture/injection and the application event loop alive until then.
         let threads = std::mem::take(&mut *lock(&self.inner.ordinary_threads));
         let _ = tokio::task::spawn_blocking(move || {
             for thread in threads {
@@ -606,12 +514,9 @@ impl Node {
         if let Some(input) = self.inner.input.get().cloned() {
             let _ = tokio::task::spawn_blocking(move || input.stop()).await;
         }
-        self.drain_input_trace();
+
         if let Some(audio) = self.inner.audio.get() {
             audio.stop();
-        }
-        if let Some(clip) = self.clipboard() {
-            clip.shutdown().await;
         }
         if let Some(group) = self.inner.group.get() {
             group.stop().await;
@@ -629,10 +534,7 @@ impl Node {
             tracing::error!(%error, "pending settings could not be flushed before process exit");
         }
         self.prelogin_export_on_exit().await;
-        if let Some(d) = self.inner.diagnostics.get() {
-            let recorder = d.recorder.clone();
-            let _ = tokio::task::spawn_blocking(move || recorder.shutdown()).await;
-        }
+
         if let Some(id) = lock(&self.inner.log_listener).take() {
             crate::logs::unlisten(id);
         }
@@ -678,23 +580,7 @@ impl Node {
             }
             game = current;
         }
-        if let Some(d) = self.inner.diagnostics.get() {
-            let mut changes = d.recorder.status_changes();
-            loop {
-                changes.borrow_and_update();
-                let event = ApiEvent::DiagnosticsStatus(d.recorder.status());
-                let accepts = lock(&self.inner.sinks)
-                    .iter_mut()
-                    .find(|s| s.id == id)
-                    .is_some_and(|s| s.accepts(&event));
-                if accepts {
-                    sink(&event);
-                }
-                if !changes.has_changed().unwrap_or(false) {
-                    break;
-                }
-            }
-        }
+
         // Initialize view comparisons at subscription, rather than letting a
         // future quality/recovery report appear to be a first state change.
         self.emit_layout();
@@ -709,9 +595,6 @@ impl Node {
         self.deliver_initial(id, ApiEvent::Permissions(crate::agent_api::permission_items(self)));
         if let Ok(group) = self.link_config() {
             self.deliver_initial(id, ApiEvent::NearbySnapshot((*group.nearby()).clone()));
-            if let Ok(snapshot) = group.blocked_devices() {
-                self.deliver_initial(id, ApiEvent::BlockedDevices { snapshot });
-            }
         }
         if let Ok(snapshot) = self.device_cards_snapshot() {
             self.deliver_initial(id, ApiEvent::DeviceCards(snapshot));
@@ -722,7 +605,7 @@ impl Node {
         {
             self.deliver_initial(id, ApiEvent::DeviceCardSignals(signals));
         }
-        self.deliver_initial(id, ApiEvent::ReportStatusChanged(self.inner.reports.status()));
+
         SubscriptionId(id)
     }
 
@@ -769,11 +652,7 @@ impl Node {
         {
             events.push(ApiEvent::AudioStats((&audio.status()).into()));
         }
-        if views.diagnostics
-            && let Some(d) = self.inner.diagnostics.get()
-        {
-            events.push(ApiEvent::DiagnosticsStats((&d.recorder.status()).into()));
-        }
+
         for event in events {
             let sink = lock(&self.inner.sinks)
                 .iter_mut()
@@ -795,10 +674,7 @@ impl Node {
             ApiEvent::Audio(a) => replace_changed(&self.inner.last_audio, &crate::event_delivery::audio_state(a)),
             ApiEvent::Pause(p) => replace_changed(&self.inner.last_pause, p),
             ApiEvent::LaunchAtLogin(s) => replace_changed(&self.inner.last_launch, s),
-            ApiEvent::DiagnosticsStatus(s) => replace_changed(
-                &self.inner.last_diagnostics,
-                &crate::event_delivery::diagnostic_state(s),
-            ),
+
             ApiEvent::Permissions(p) => replace_changed(&self.inner.last_permissions, p),
             ApiEvent::Layout(l) => replace_changed(&self.inner.last_layout, l),
             ApiEvent::InputSettings(i) => replace_changed(&self.inner.last_input, i),
@@ -807,9 +683,7 @@ impl Node {
         if !changed {
             return;
         }
-        if let Some(d) = self.inner.diagnostics.get() {
-            crate::diagnostics::api_event(&d.recorder, &ev);
-        }
+
         let sinks: Vec<EventSink> = lock(&self.inner.sinks)
             .iter_mut()
             .filter_map(|s| s.accepts(&ev).then(|| s.sink.clone()))
@@ -936,42 +810,20 @@ impl Node {
             .unwrap_or_default()
     }
     pub(crate) async fn edit_layout(&self, source: Source, edit: impl FnOnce(&mut Layout)) -> Result<(), String> {
-        if source == Source::Manual {
-            return self
-                .commit_manual_layout(|layout| {
-                    edit(layout);
-                    Ok(())
-                })
-                .map_err(|e| e.to_string());
-        }
         let group = self.link_config().map_err(|e| e.to_string())?;
-        let mut layout = (*group.applied().layout).clone();
+        let expected = group.applied();
+        let mut layout = (*expected.layout).clone();
         edit(&mut layout);
-        group
-            .edit_layout(Box::new(move |current| *current = layout), source.into())
-            .map_err(|e| e.to_string())
-    }
-    pub(crate) async fn try_edit_layout(
-        &self,
-        edit: impl FnOnce(&mut Layout) -> api::ApiResult<()>,
-    ) -> api::ApiResult<()> {
-        self.try_edit_layout_with_source(Source::Manual, edit).await
-    }
-    pub(crate) async fn try_edit_layout_with_source(
-        &self,
-        source: Source,
-        edit: impl FnOnce(&mut Layout) -> api::ApiResult<()>,
-    ) -> api::ApiResult<()> {
-        if source == Source::Manual {
-            return self.commit_manual_layout(edit);
+        let committed = group
+            .edit_layout_if_current(expected, Box::new(move |current| *current = layout), source.into())
+            .map_err(|e| e.to_string())?;
+        if !committed {
+            return Err("Layout changed while editing".into());
         }
-        let group = self.link_config()?;
-        let mut layout = (*group.applied().layout).clone();
-        edit(&mut layout)?;
-        group.edit_layout(Box::new(move |current| *current = layout), source.into())
+        Ok(())
     }
+
     pub(crate) fn emit_layout(&self) {
-        self.refresh_layout_profiles();
         if lock(&self.inner.sinks).is_empty() {
             return;
         }
@@ -983,22 +835,35 @@ impl Node {
 }
 
 impl Node {
-    /// Re-check the system clipboard at explicit clear, including a local copy
-    /// not yet consumed by the clipboard owner.
-    pub(crate) fn cache_clipboard_paths(&self) -> Result<Vec<PathBuf>, ()> {
-        let Some(backend) = self.inner.clipboard_backend.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let snapshot = backend.read().map_err(|_| ())?;
-        Ok(snapshot
-            .items
-            .into_iter()
-            .filter_map(|item| match item {
-                oink_clipboard::ClipData::Files(entries) => Some(entries),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|e| e.local_path)
-            .collect())
+    pub(crate) fn edit_global_visibility(
+        &self,
+        device: api::DeviceKey,
+        screen: Option<&str>,
+        hidden: bool,
+    ) -> crate::api::ApiResult<()> {
+        let screen = screen.map(str::to_owned);
+        let group = self.link_config()?;
+        group.edit_layout(
+            Box::new(move |layout| {
+                if let Some(display) = screen.as_deref() {
+                    if let Some(placement) = layout
+                        .screens
+                        .iter_mut()
+                        .find(|s| s.id.device == device.0 && s.id.display == display)
+                    {
+                        placement.screen_hidden = hidden;
+                        placement.screen_visibility_known = true;
+                    }
+                } else {
+                    for placement in &mut layout.screens {
+                        if placement.id.device == device.0 {
+                            placement.device_hidden = hidden;
+                            placement.device_visibility_known = true;
+                        }
+                    }
+                }
+            }),
+            oink_protocol::v1::dto::LayoutSource::Manual,
+        )
     }
 }

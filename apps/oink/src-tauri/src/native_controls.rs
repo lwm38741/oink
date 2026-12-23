@@ -15,6 +15,8 @@ static SNAPSHOT: Mutex<Snapshot> = Mutex::new(Snapshot {
 });
 
 pub fn cards(app: &AppHandle, view: &DeviceCardsView) {
+    #[cfg(windows)]
+    crate::app_icon::device_cards(app, view);
     SNAPSHOT.lock().unwrap().view = Some(view.clone());
     refresh(app);
 }
@@ -24,20 +26,6 @@ pub fn language(app: &AppHandle, language: UiLanguage) {
 }
 pub fn initialize(app: &AppHandle) {
     refresh(app);
-    let handle = app.clone();
-    let api = app.state::<crate::app::Backend>().api.clone();
-    if app.state::<crate::app::Backend>().startup.ready()
-        && let Some(api) = api
-    {
-        std::thread::spawn(move || {
-            if let Ok(p) = api.ui_preferences() {
-                language(&handle, p.ui_language);
-            }
-            if let Ok(view) = api.device_cards() {
-                cards(&handle, &view);
-            }
-        });
-    }
 }
 pub fn invoke(app: &AppHandle, id: &str) {
     let app = app.clone();
@@ -63,8 +51,7 @@ pub fn invoke(app: &AppHandle, id: &str) {
         }
     });
 }
-/// Native Quit is already an explicit choice. Use the same graceful command as
-/// the confirmed in-app flow, rather than opening that flow's confirmation view.
+/// Native and in-app Quit share the same graceful shutdown command.
 pub(crate) async fn shell_action(app: &AppHandle, action: oink_agent::native_controls::ShellAction) {
     route_shell_action(
         action,
@@ -91,7 +78,6 @@ async fn route_shell_action<O, Q>(
     use oink_agent::native_controls::ShellAction;
     match action {
         ShellAction::Show => open(View::Main).await,
-        ShellAction::About => open(View::About).await,
         ShellAction::Quit => quit().await,
     }
 }
@@ -191,7 +177,8 @@ mod quit_tests {
     async fn native_window_actions_keep_their_requested_views() {
         use crate::shell_policy::View;
         use oink_agent::native_controls::ShellAction;
-        for (action, expected) in [(ShellAction::Show, View::Main), (ShellAction::About, View::About)] {
+        {
+            let (action, expected) = (ShellAction::Show, View::Main);
             let opened = std::cell::Cell::new(None);
             route_shell_action(
                 action,

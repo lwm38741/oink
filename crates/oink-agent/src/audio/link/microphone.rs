@@ -222,31 +222,7 @@ impl Owner {
         }
         false
     }
-    pub(super) fn output_quality_snapshot(
-        &self,
-        at_ms: u64,
-    ) -> [Option<oink_audio::sink::DropoutBucket>; oink_audio::sink::QUALITY_SECONDS] {
-        let mut output = self.output_quality.snapshot(at_ms);
-        #[cfg(any(target_os = "macos", windows))]
-        if let Some(runtime) = &self.microphone.runtime {
-            for bucket in runtime.output_quality(at_ms).into_iter().flatten() {
-                let index = (bucket.at_ms / 1000) as usize % output.len();
-                if let Some(old) = output[index].as_mut().filter(|old| old.at_ms == bucket.at_ms) {
-                    old.add(bucket);
-                } else {
-                    output[index] = Some(bucket);
-                }
-            }
-        }
-        output
-    }
-    pub(super) fn microphone_quality(&self, now: Instant) -> Option<crate::audio_quality::Observation> {
-        #[cfg(any(target_os = "macos", windows))]
-        if let Some(runtime) = &self.microphone.runtime {
-            return runtime.quality(now);
-        }
-        None
-    }
+
     pub(super) fn microphone_deadline(&self) -> Option<Instant> {
         #[cfg(any(target_os = "macos", windows))]
         if let Some(runtime) = &self.microphone.runtime {

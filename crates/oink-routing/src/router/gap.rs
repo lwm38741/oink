@@ -1,5 +1,5 @@
 //! Optional physical travel between devices. Focus stays on the leaving screen;
-//! only the trail uses the virtual, off-screen head. No transport state is added.
+//! motion uses a virtual, off-screen head. No transport state is added.
 use super::*;
 use oink_display::layout::{ScreenPlacement, Side};
 
@@ -51,10 +51,6 @@ pub(super) struct GapInput {
 impl GapTravel {
     fn position(&self) -> ScreenPos {
         screen_position(&self.source, self.head)
-    }
-
-    fn trail_head(&self) -> Point {
-        self.source.plane_to_local(self.head)
     }
 }
 
@@ -176,11 +172,22 @@ fn plane_motion_zone(
 }
 
 impl Router {
+    /// Return the pointer in local coordinates when this device owns focus.
+    pub fn local_pointer(&self) -> Option<Point> {
+        (self.holder == self.me()).then(|| self.pointer.as_ref().map(|p| p.local))?
+    }
+
+    fn pointer_buttons_held(&self) -> bool {
+        self.buttons
+            .values()
+            .any(|t| matches!(t, Target::Local | Target::LocalInjected))
+            || self.button_refs.values().any(|&n| n > 0)
+    }
+
     pub(super) fn gap_allowed(&self) -> bool {
         self.holder == self.me()
             && !self.leave_blocked()
             && !self.pointer_buttons_held()
-            && self.dnd_state_name() == "idle"
             && self.layout.gap_topology().is_some_and(|t| t.settings().gap_travel)
     }
 
@@ -382,25 +389,12 @@ impl Router {
             && !matches!(msg, InputMsg::Motion { .. } | InputMsg::Forwarded { .. })
     }
 
-    /// In physical-space mode a virtual point must not paint onto an unrelated
-    /// screen merely because it happens to occupy that OS desktop coordinate.
-    pub fn trail_clip_bounds(&self) -> Option<Rect> {
-        if !self.gap_allowed() {
-            return None;
-        }
-        let p = self.pointer.as_ref()?;
-        self.displays
-            .iter()
-            .find(|d| d.key == p.screen.display)
-            .map(|d| d.bounds)
-    }
-
-    /// The renderer follows this point even when it lies outside a display.
-    pub fn trail_pointer(&self) -> Option<Point> {
+    #[cfg(test)]
+    pub(super) fn virtual_position(&self) -> Option<Point> {
         if self.gap_allowed()
             && let Some(gap) = &self.gap
         {
-            Some(gap.trail_head())
+            Some(gap.source.plane_to_local(gap.head))
         } else {
             self.local_pointer()
         }
@@ -569,9 +563,7 @@ impl Router {
         if let Some(target) = target {
             let dst = screen_position(&target, head);
             if target.id.device == self.me() {
-                if dst.screen != self.pointer.as_ref().unwrap().screen {
-                    self.trail_handoff(&dst, self.epoch, self.trail_pointer());
-                }
+                if dst.screen != self.pointer.as_ref().unwrap().screen {}
                 self.pointer = Some(dst);
                 self.gap_cancel();
             } else {
@@ -588,7 +580,7 @@ impl Router {
                         self.departure_evidence(from),
                     );
                 }
-                self.hand_off(dst, self.trail_pointer());
+                self.hand_off(dst);
             }
         } else if started {
             // No screen owns input in the gap, although the group holder remains

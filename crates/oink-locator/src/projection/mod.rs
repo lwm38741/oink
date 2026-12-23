@@ -1,5 +1,5 @@
-//! Layout projections have their own windows and lifetime, independent of cursor
-//! trails, cursor-owner/cover windows and input capture. No cursor APIs are used.
+//! Layout projections have their own windows and lifetime, independent of
+//! cursor-owner/cover windows and input capture. No cursor APIs are used.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -18,11 +18,6 @@ mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
-
-#[cfg(target_os = "macos")]
-pub(crate) fn diagnose(health: &crate::diagnostics::Health, mtm: objc2::MainThreadMarker) {
-    platform::diagnose(health, mtm);
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedProjection {
@@ -51,26 +46,21 @@ struct State {
 /// an abandoned arranging preview expires even if its end message was lost.
 #[derive(Clone, Debug)]
 pub struct ProjectionOverlay {
-    health: Arc<crate::diagnostics::Health>,
     shared: Arc<(Mutex<State>, Condvar)>,
 }
 
 impl ProjectionOverlay {
     pub fn platform() -> Option<Self> {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
-        let health = crate::diagnostics::Health::new(crate::diagnostics::Kind::Projection);
-        let task_health = health.clone();
         let task = shared.clone();
         std::thread::Builder::new()
             .name("oink-layout-projection".into())
-            .spawn(move || render_thread(task, task_health))
-            .map_err(|_| health.failed())
+            .spawn(move || render_thread(task))
             .ok()?;
-        Some(Self { shared, health })
+        Some(Self { shared })
     }
 
     pub fn update(&self, view: View) {
-        self.health.intent(u64::from(!view.projections.is_empty()));
         let (state, cv) = &*self.shared;
         let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
         state.view = Some(view);
@@ -119,13 +109,9 @@ impl Fade {
     }
 }
 
-fn render_thread(shared: Arc<(Mutex<State>, Condvar)>, health: Arc<crate::diagnostics::Health>) {
-    use crate::diagnostics::Hide;
-    let _worker = health.worker();
-    health.pulse();
-    let Some(mut backend) = platform::Backend::new(health.clone()) else {
+fn render_thread(shared: Arc<(Mutex<State>, Condvar)>) {
+    let Some(mut backend) = platform::Backend::new() else {
         tracing::info!("projection native backend unavailable");
-        health.failed();
         return;
     };
     let font = text::system_medium();
@@ -140,7 +126,6 @@ fn render_thread(shared: Arc<(Mutex<State>, Condvar)>, health: Arc<crate::diagno
         let (view, expired) = {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             if s.stop {
-                health.hide(Hide::Shutdown);
                 backend.hide();
                 return;
             }
@@ -154,7 +139,6 @@ fn render_thread(shared: Arc<(Mutex<State>, Condvar)>, health: Arc<crate::diagno
         if expired {
             fade.target(false, now);
             last_view = None;
-            health.hide(Hide::LeaseExpired);
         }
         let mut changed = false;
         if let Some(view) = view
@@ -182,9 +166,6 @@ fn render_thread(shared: Arc<(Mutex<State>, Condvar)>, health: Arc<crate::diagno
                 reported_frames = Some(counts);
             }
             cached = next_cache;
-            if next.is_empty() {
-                health.hide(Hide::Explicit);
-            }
             fade.target(!next.is_empty(), now);
             if !next.is_empty() {
                 frames = next;
@@ -199,17 +180,11 @@ fn render_thread(shared: Arc<(Mutex<State>, Condvar)>, health: Arc<crate::diagno
             } else {
                 frames.iter().map(|frame| frame.with_alpha(alpha)).collect()
             };
-            health.frame(if alpha > 0.0 { frames.len() } else { 0 });
             backend.present(presented);
-            #[cfg(not(target_os = "macos"))]
-            health.applied();
             last_alpha = alpha;
             if alpha <= 0.0 && fade.to == 0.0 {
                 frames.clear();
             }
-        }
-        if alpha > 0.0 {
-            health.pulse();
         }
         backend.pump();
         let s = state.lock().unwrap_or_else(|e| e.into_inner());

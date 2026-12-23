@@ -1,6 +1,7 @@
 //! macOS bundle entry, separate from the IPC-only UI executable.
 fn main() -> std::process::ExitCode {
-    oink_agent::telemetry::fatal_boundary(run)
+    let _flush = oink_agent::logs::FlushOnExit;
+    run()
 }
 
 fn run() -> std::process::ExitCode {

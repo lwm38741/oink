@@ -154,35 +154,6 @@ impl ThemeAccent {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u32", into = "u32")]
-pub struct EmergencyHoldMs(u32);
-impl Default for EmergencyHoldMs {
-    fn default() -> Self {
-        Self(5000)
-    }
-}
-impl EmergencyHoldMs {
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-impl TryFrom<u32> for EmergencyHoldMs {
-    type Error = &'static str;
-    fn try_from(value: u32) -> Result<Self, Self::Error> {
-        if matches!(value, 0 | 5000) {
-            Ok(Self(value))
-        } else {
-            Err("emergency_hold_ms must be 0 or 5000")
-        }
-    }
-}
-impl From<EmergencyHoldMs> for u32 {
-    fn from(value: EmergencyHoldMs) -> Self {
-        value.0
-    }
-}
-
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1040;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 680;
 
@@ -197,8 +168,6 @@ mod tests {
         assert_eq!(LogMaxMb::try_from(u32::MAX).unwrap().bytes(), 4_294_967_295_000_000);
         assert_eq!(UiLanguage::Auto.resolve("zh-TW"), UiLanguage::English);
         assert_eq!(UiLanguage::Auto.resolve("fr"), UiLanguage::English);
-        assert_eq!(EmergencyHoldMs::default().get(), 5000);
-        assert!(EmergencyHoldMs::try_from(1000).is_err());
         assert_eq!((DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT), (1040, 680));
         assert!(ThemeColor::try_from("#FF0088FF".to_owned()).is_err());
         assert!(ThemeColor::try_from("#红色".to_owned()).is_err());

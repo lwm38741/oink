@@ -81,7 +81,7 @@ pub(super) fn request_window() {
     // helper asks to activate, including when it is already running. A plain
     // IPC ShowWindow does not transfer that permission. The bundle-id form also
     // covers a helper that has not been started yet (public AppKit contract).
-    let identifier = NSString::from_str("com.hachiwii.oink.ui");
+    let identifier = NSString::from_str("io.github.lwm38741.kvmlite.ui");
     let running = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
     if let Some(helper) = running.firstObject() {
         app.yieldActivationToApplication(&helper);
@@ -117,10 +117,7 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _notification: &NSNotification) {
             // The login-item Apple event is only available inside this callback.
-            let result = crate::update::presentation::outcome(&oink_foundation::paths::data_dir(),
-                option_env!("OINK_RELEASE_BUILD").and_then(|s|s.parse().ok()).unwrap_or(0));
-            let show = !self.ivars().smoke && crate::update::presentation::show_main(
-                super::shows_on_start(self.ivars().launch, oink_autostart::launched_at_login()), result);
+            let show = !self.ivars().smoke && super::shows_on_start(self.ivars().launch, oink_autostart::launched_at_login());
             tracing::info!(launch = ?self.ivars().launch, show, "macOS launch decision");
             if !self.ivars().smoke { self.menu(); }
             let smoke = self.ivars().smoke;
@@ -129,7 +126,7 @@ define_class!(
             // Escaping worker panics terminate the process through the same
             // numeric fatal boundary as main; never leave a status-only shell
             // or race main's return against the fatal capsule commit.
-            std::thread::spawn(move || crate::telemetry::fatal_boundary(move || {
+            std::thread::spawn(move || {
                 let result = if smoke {
                     crate::host::AgentHost::start_launch_smoke_locked(net, lock)
                 } else {
@@ -177,11 +174,11 @@ define_class!(
                     }
                 }
                 on_main(stop_loop);
-            }));
+            });
         }
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> objc2_app_kit::NSApplicationTerminateReply {
-            crate::update::request_quit();
+            super::quit();
             objc2_app_kit::NSApplicationTerminateReply::TerminateCancel
         }
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
@@ -219,7 +216,7 @@ define_class!(
                     std::thread::spawn(move || {
                         let result = super::node().and_then(|node| crate::native_controls::dispatch(&node, &id));
                         match result {
-                            Ok(Some(crate::native_controls::ShellAction::Quit)) => crate::update::request_quit(),
+                            Ok(Some(crate::native_controls::ShellAction::Quit)) => super::quit(),
                             Ok(Some(_)) => on_main(request_window),
                             Ok(None) => {},
                             Err(error) => tracing::warn!(%error, "native status command failed"),

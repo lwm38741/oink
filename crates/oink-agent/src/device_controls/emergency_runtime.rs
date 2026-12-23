@@ -73,12 +73,7 @@ impl Node {
         if start_release {
             self.start_input_safety_release();
         }
-        if let Some(clip) = self.clipboard() {
-            clip.set_paused(true);
-        }
-        if let Some(diagnostics) = self.inner.diagnostics.get() {
-            diagnostics.recorder.set_suspended(true);
-        }
+
         if let Err(error) = self.publish_owner_preferences() {
             tracing::warn!(?error, "input backlog pause publication failed");
         }
@@ -253,20 +248,6 @@ impl Node {
         self.apply_emergency_safety(group, event, outcome, peer, start_worker);
     }
     fn emit_emergency_notice(&self, origin: oink_foundation::DeviceId) {
-        if let Some(clip) = self.clipboard() {
-            clip.set_paused(true);
-        }
-        if let Some(diagnostics) = self.inner.diagnostics.get() {
-            diagnostics.recorder.set_suspended(true);
-            let recorder = diagnostics.recorder.clone();
-            // The event owner already deduplicated this emergency. Collection
-            // runs independently so disk/network waits cannot delay safety ACKs.
-            self.inner.rt.spawn_blocking(move || {
-                if let Err(error) = recorder.save(crate::diagnostics::Reason::Emergency) {
-                    tracing::warn!(%error, "emergency diagnostic save failed");
-                }
-            });
-        }
         self.emit(ApiEvent::EmergencyStop(crate::api::EmergencyStop {
             device: origin.into(),
             device_name: self.device_name(origin),

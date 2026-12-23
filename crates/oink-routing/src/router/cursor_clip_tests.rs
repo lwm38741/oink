@@ -170,7 +170,7 @@ fn clip_keeps_emergency_and_recall_hotkeys_available() {
 }
 
 #[test]
-fn clip_target_accepts_source_recall_and_long_escape() {
+fn clip_target_accepts_source_recall() {
     let mut b = target(false);
     let mut a = Router::new(
         RouterConfig::new(
@@ -236,7 +236,7 @@ fn clip_target_accepts_source_recall_and_long_escape() {
     b.set_system_cursor_clip(Some(clip()));
     key(&mut b, KeyCode::ESCAPE, 1);
     b.tick(500_001);
-    assert!(b.paused());
+    assert!(!b.paused());
 }
 
 #[test]

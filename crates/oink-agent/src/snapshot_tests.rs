@@ -1,11 +1,8 @@
-//! Real QUIC/TLS and durable group stores with fake OS input/display/clipboard.
+//! Real QUIC/TLS and durable group stores with fake OS input/display.
 //! These tests exercise the product dispatcher; they are not desktop acceptance.
 use crate::api::AgentApi;
 use crate::node::{Node, NodeOptions, lock};
-use oink_display::{
-    ChangeHandler, DisplayBackend, DisplayError,
-    wallpaper::{DisplayWallpaper, Thumbnail},
-};
+use oink_display::{ChangeHandler, DisplayBackend, DisplayError};
 use oink_foundation::{DeviceId, Rect, Size, display::DisplayInfo};
 use oink_network::{
     NetworkConfig,
@@ -21,7 +18,6 @@ pub(crate) struct Displays {
     info: Mutex<DisplayInfo>,
     fail: std::sync::atomic::AtomicBool,
     changes: Mutex<Vec<ChangeHandler>>,
-    wallpaper_changes: Mutex<Vec<ChangeHandler>>,
 }
 impl Displays {
     pub(crate) fn new(name: &str) -> Arc<Self> {
@@ -40,18 +36,12 @@ impl Displays {
             }),
             fail: std::sync::atomic::AtomicBool::new(false),
             changes: Mutex::new(Vec::new()),
-            wallpaper_changes: Mutex::new(Vec::new()),
         })
     }
     pub(crate) fn info(&self) -> DisplayInfo {
         lock(&self.info).clone()
     }
-    fn change_wallpaper(&self) {
-        lock(&self.info).pixel_width += 2;
-        for callback in lock(&self.wallpaper_changes).clone() {
-            callback();
-        }
-    }
+
     pub(crate) fn change_pixels(&self) {
         lock(&self.info).pixel_width += 2;
         for callback in lock(&self.changes).clone() {
@@ -76,45 +66,21 @@ impl DisplayBackend for Displays {
         lock(&self.changes).push(callback);
         Ok(())
     }
-    fn watch_wallpaper(&self, callback: ChangeHandler) -> Result<(), DisplayError> {
-        lock(&self.wallpaper_changes).push(callback);
-        Ok(())
-    }
-    fn wallpapers(&self) -> Option<Vec<DisplayWallpaper>> {
-        let info = self.info();
-        let mut jpeg = vec![0xff, 0xd8];
-        jpeg.resize(64, (info.pixel_width % 255) as u8);
-        Some(vec![DisplayWallpaper {
-            key: info.key,
-            thumbnail: Thumbnail {
-                width: 48,
-                height: 30,
-                jpeg,
-            },
-        }])
-    }
 }
 
-pub(crate) async fn start_with_clip(
-    config: &NetworkConfig,
-    display: &Arc<Displays>,
-    clipboard: Option<Arc<dyn oink_clipboard::ClipboardBackend>>,
-) -> Node {
+pub(crate) async fn start_test_node(config: &NetworkConfig, display: &Arc<Displays>) -> Node {
     Node::start(NodeOptions {
         net: config.clone(),
         input: Arc::new(FakeInput::new()),
         displays: vec![],
         display_backend: Some(display.clone()),
-        clipboard,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: false,
-        cursor_trail: false,
+        native_surfaces: false,
     })
     .await
     .unwrap()
 }
-
-use oink_test_support::clipboard::FakeClipboard as Clipboard;
 
 #[test]
 fn display_alerts_follow_native_failure_and_recovery_without_connect_flashes() {
@@ -122,16 +88,14 @@ fn display_alerts_follow_native_failure_and_recovery_without_connect_flashes() {
         use crate::api::{AlertKind, ApiEvent};
         let dir = tempfile::tempdir().unwrap();
         let displays = [Displays::new("display-a"), Displays::new("display-b")];
-        let a = start_with_clip(
+        let a = start_test_node(
             &oink_test_support::network_config(dir.path().join("a"), "a", 0),
             &displays[0],
-            None,
         )
         .await;
-        let b = start_with_clip(
+        let b = start_test_node(
             &oink_test_support::network_config(dir.path().join("b"), "b", 0),
             &displays[1],
-            None,
         )
         .await;
         let seen: Arc<Mutex<Vec<crate::api::Alert>>> = Arc::default();
@@ -246,10 +210,9 @@ async fn input_preferences(node: &Node, settings: crate::api::InputSettings) {
 fn late_subscriber_receives_current_group_without_a_state_change() {
     crate::test_watchdog::run(module_path!(), "late group subscription", Some(2), async {
         let dir = tempfile::tempdir().unwrap();
-        let node = start_with_clip(
+        let node = start_test_node(
             &oink_test_support::network_config(dir.path().into(), "late", 0),
             &Displays::new("late"),
-            None,
         )
         .await;
         until("platform startup", || {
@@ -290,16 +253,14 @@ fn pairing_applies_group_state_before_input_and_keeps_facts_separate() {
 async fn pairing_applies_group_state_before_input_and_keeps_facts_separate_scenario() {
     let dir = tempfile::tempdir().unwrap();
     let displays = [Displays::new("a"), Displays::new("b")];
-    let a = start_with_clip(
+    let a = start_test_node(
         &oink_test_support::network_config(dir.path().join("a"), "a", 0),
         &displays[0],
-        None,
     )
     .await;
-    let b = start_with_clip(
+    let b = start_test_node(
         &oink_test_support::network_config(dir.path().join("b"), "b", 0),
         &displays[1],
-        None,
     )
     .await;
     assert!(a.group_id().is_some());
@@ -334,16 +295,14 @@ fn pause_keeps_link_and_facts_but_replaces_input_streams_on_resume() {
 async fn pause_keeps_link_and_facts_but_replaces_input_streams_on_resume_scenario() {
     let dir = tempfile::tempdir().unwrap();
     let displays = [Displays::new("a"), Displays::new("b")];
-    let a = start_with_clip(
+    let a = start_test_node(
         &oink_test_support::network_config(dir.path().join("a"), "a", 0),
         &displays[0],
-        None,
     )
     .await;
-    let b = start_with_clip(
+    let b = start_test_node(
         &oink_test_support::network_config(dir.path().join("b"), "b", 0),
         &displays[1],
-        None,
     )
     .await;
     pair(&a, &b).await;
@@ -385,8 +344,8 @@ async fn restart_adopts_resident_layout_and_current_displays_scenario() {
         oink_test_support::network_config(dir.path().join("b"), "b", 0),
     ];
     let displays = [Displays::new("a"), Displays::new("b")];
-    let a = start_with_clip(&configs[0], &displays[0], None).await;
-    let b = start_with_clip(&configs[1], &displays[1], None).await;
+    let a = start_test_node(&configs[0], &displays[0]).await;
+    let b = start_test_node(&configs[1], &displays[1]).await;
     pair(&a, &b).await;
     active(&a, &b).await;
     until("both display updates applied before restart baseline", || {
@@ -401,7 +360,7 @@ async fn restart_adopts_resident_layout_and_current_displays_scenario() {
         .unwrap();
     let expected = a.layout().0;
     displays[1].change_pixels();
-    let b = start_with_clip(&configs[1], &displays[1], None).await;
+    let b = start_test_node(&configs[1], &displays[1]).await;
     assert_ne!(b.boot(), old_boot);
     active(&a, &b).await;
     until("resident layout adopted", || {
@@ -427,9 +386,9 @@ async fn restart_one_of_three_preserves_resident_input_stream_scenario() {
     let dir = tempfile::tempdir().unwrap();
     let configs = ["a", "b", "c"].map(|name| oink_test_support::network_config(dir.path().join(name), name, 0));
     let displays = [Displays::new("a"), Displays::new("b"), Displays::new("c")];
-    let a = start_with_clip(&configs[0], &displays[0], None).await;
-    let b = start_with_clip(&configs[1], &displays[1], None).await;
-    let c = start_with_clip(&configs[2], &displays[2], None).await;
+    let a = start_test_node(&configs[0], &displays[0]).await;
+    let b = start_test_node(&configs[1], &displays[1]).await;
+    let c = start_test_node(&configs[2], &displays[2]).await;
     pair(&a, &b).await;
     pair(&a, &c).await;
     common::active(&[&a, &b, &c]).await;
@@ -444,7 +403,7 @@ async fn restart_one_of_three_preserves_resident_input_stream_scenario() {
     let old_boot = c.boot();
     let expected = a.link_config().unwrap().applied();
     c.shutdown().await;
-    let c = start_with_clip(&configs[2], &displays[2], None).await;
+    let c = start_test_node(&configs[2], &displays[2]).await;
     assert_ne!(c.boot(), old_boot);
     common::active(&[&a, &b, &c]).await;
     assert_eq!(input_id(&a, b.id()).unwrap(), resident);
@@ -473,8 +432,8 @@ async fn restart_both_selects_one_seed_and_rejoins_without_pairing_scenario() {
     let dir = tempfile::tempdir().unwrap();
     let configs = ["a", "b"].map(|name| oink_test_support::network_config(dir.path().join(name), name, 0));
     let displays = [Displays::new("a"), Displays::new("b")];
-    let a = start_with_clip(&configs[0], &displays[0], None).await;
-    let b = start_with_clip(&configs[1], &displays[1], None).await;
+    let a = start_test_node(&configs[0], &displays[0]).await;
+    let b = start_test_node(&configs[1], &displays[1]).await;
     pair(&a, &b).await;
     until("both owner facts applied before saving restart baseline", || {
         let state = a.link_config().unwrap().applied();
@@ -486,8 +445,8 @@ async fn restart_both_selects_one_seed_and_rejoins_without_pairing_scenario() {
     a.shutdown().await;
     b.shutdown().await;
     let (a, b) = tokio::join!(
-        start_with_clip(&configs[0], &displays[0], None),
-        start_with_clip(&configs[1], &displays[1], None)
+        start_test_node(&configs[0], &displays[0]),
+        start_test_node(&configs[1], &displays[1])
     );
     assert_ne!(a.boot(), boots[0]);
     assert_ne!(b.boot(), boots[1]);
@@ -507,94 +466,6 @@ async fn restart_both_selects_one_seed_and_rejoins_without_pairing_scenario() {
 }
 
 #[test]
-fn replacement_stream_receives_current_large_clipboard_offer() {
-    crate::test_watchdog::run(
-        module_path!(),
-        "replacement_stream_receives_current_large_clipboard_offer",
-        Some(4),
-        replacement_stream_receives_current_large_clipboard_offer_scenario(),
-    );
-}
-
-async fn replacement_stream_receives_current_large_clipboard_offer_scenario() {
-    for source_is_coordinator in [true, false] {
-        replacement_clipboard_from_either_session_role(source_is_coordinator).await;
-    }
-}
-
-async fn replacement_clipboard_from_either_session_role(source_is_coordinator: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let source = Arc::new(Clipboard::new());
-    let target = Arc::new(Clipboard::new());
-    let a = start_with_clip(
-        &oink_test_support::network_config(dir.path().join("a"), "a", 0),
-        &Displays::new("a"),
-        Some(source.clone()),
-    )
-    .await;
-    let b = start_with_clip(
-        &oink_test_support::network_config(dir.path().join("b"), "b", 0),
-        &Displays::new("b"),
-        Some(target.clone()),
-    )
-    .await;
-    let (a, b, source, target) = if (a.id() < b.id()) == source_is_coordinator {
-        (a, b, source, target)
-    } else {
-        (b, a, target, source)
-    };
-    eprintln!("replacement clipboard source_is_coordinator={source_is_coordinator}");
-    pair(&a, &b).await;
-    active(&a, &b).await;
-    let old = input_id(&a, b.id()).unwrap();
-    pause(&a, true).await;
-    until("input streams withdrawn", || input_id(&a, b.id()).is_none()).await;
-    let expected: Vec<_> = (0..600)
-        .map(|i| oink_clipboard::ClipData::Text(format!("value-{i}")))
-        .collect();
-    target.set_deferred_native(true);
-    // Known small sizes automatically prefetch all 600 representations. This
-    // scenario checks manifest replacement and two demand reads, not throughput.
-    source.set_unknown_representation_sizes(true);
-    source.copy(expected.clone(), oink_clipboard::Sensitivity::Normal);
-    pause(&a, false).await;
-    until("new session after explicit owner revoke", || {
-        input_id(&a, b.id()).is_some_and(|id| id != old)
-    })
-    .await;
-    until("complete current clipboard inventory", || {
-        target
-            .native_spec()
-            .is_some_and(|spec| spec.inventory.items.len() == expected.len())
-    })
-    .await;
-    let spec = target.native_spec().unwrap();
-    let descriptors = &spec.inventory.items;
-    assert_eq!(
-        descriptors.iter().map(|item| item.id.0).collect::<Vec<_>>(),
-        (1..=600).collect::<Vec<_>>()
-    );
-    // Assembly validates every descriptor; selected lazy reads validate the
-    // payload contract without turning a manifest test into a throughput run.
-    tokio::task::spawn_blocking(move || {
-        use std::io::Read;
-        for index in [0, 1] {
-            let mut bytes = Vec::new();
-            spec.contents
-                .open(spec.inventory.items[index].representations[0].id)
-                .unwrap()
-                .read_to_end(&mut bytes)
-                .unwrap();
-            assert_eq!(bytes, format!("value-{index}").as_bytes());
-        }
-    })
-    .await
-    .unwrap();
-    a.shutdown().await;
-    b.shutdown().await;
-}
-
-#[test]
 fn independent_pause_status_reads_do_not_report_a_resume() {
     crate::test_watchdog::run(
         module_path!(),
@@ -606,10 +477,9 @@ fn independent_pause_status_reads_do_not_report_a_resume() {
 
 async fn independent_pause_status_reads_do_not_report_a_resume_scenario() {
     let dir = tempfile::tempdir().unwrap();
-    let a = start_with_clip(
+    let a = start_test_node(
         &oink_test_support::network_config(dir.path().into(), "a", 0),
         &Displays::new("a"),
-        None,
     )
     .await;
     pause(&a, true).await;
@@ -640,10 +510,9 @@ fn runtime_shutdown_cancels_observers_after_unwind() {
                 .unwrap();
             rt.block_on(async {
                 let dir = tempfile::tempdir().unwrap();
-                let node = start_with_clip(
+                let node = start_test_node(
                     &oink_test_support::network_config(dir.path().into(), "panic", 0),
                     &Displays::new("panic"),
-                    None,
                 )
                 .await;
                 // Observe an actual observer iteration instead of assuming that
@@ -686,16 +555,14 @@ async fn firewall_view_receives_inbound_low_proof_and_last_disconnect_scenario()
     use crate::api::{ApiEvent, PermissionKind};
     use oink_foundation::input::PermissionState;
     let dir = tempfile::tempdir().unwrap();
-    let a = start_with_clip(
+    let a = start_test_node(
         &oink_test_support::network_config(dir.path().join("a"), "a", 0),
         &Displays::new("a"),
-        None,
     )
     .await;
-    let b = start_with_clip(
+    let b = start_test_node(
         &oink_test_support::network_config(dir.path().join("b"), "b", 0),
         &Displays::new("b"),
-        None,
     )
     .await;
     let events: [Arc<Mutex<Vec<PermissionState>>>; 2] = std::array::from_fn(|_| Arc::default());
@@ -760,133 +627,11 @@ pub(crate) fn link_id(node: &Node, peer: DeviceId) -> Option<LinkId> {
 }
 
 #[test]
-fn relayed_wallpaper_resume_uses_latest_displays() {
-    crate::test_watchdog::run(
-        module_path!(),
-        "relayed_wallpaper_resume_uses_latest_displays",
-        Some(4),
-        relayed_wallpaper_resume_uses_latest_displays_scenario(),
-    );
-}
-
-async fn relayed_wallpaper_resume_uses_latest_displays_scenario() {
-    let dir = tempfile::tempdir().unwrap();
-    let ds = [Displays::new("a"), Displays::new("b"), Displays::new("relay")];
-    let mut nodes = Vec::new();
-    for (name, display) in ["a", "b", "relay"].into_iter().zip(&ds) {
-        nodes.push(
-            start_with_clip(
-                &oink_test_support::network_config(dir.path().join(name), name, 0),
-                display,
-                None,
-            )
-            .await,
-        );
-    }
-    let (a, b, r) = (&nodes[0], &nodes[1], &nodes[2]);
-    oink_network::link::testing::set_direct_blocked(&a.links().unwrap(), b.id(), true);
-    oink_network::link::testing::set_direct_blocked(&b.links().unwrap(), a.id(), true);
-    pair(r, a).await;
-    pair(r, b).await;
-    common::active(&[a, b, r]).await;
-    until("actual relay", || {
-        a.links()
-            .unwrap()
-            .links()
-            .links
-            .iter()
-            .any(|l| l.peer == b.id() && matches!(l.path, oink_network::link::LinkPath::Relayed { .. }))
-    })
-    .await;
-    until("initial wallpaper", || {
-        crate::wallpaper::list(b).iter().any(|w| w.key.device.0 == a.id())
-    })
-    .await;
-    let link = link_id(a, b.id()).unwrap();
-    for _ in 0..3 {
-        pause(a, true).await;
-        until("group paused", || {
-            a.fully_paused() && !b.fully_paused() && !r.fully_paused() && input_id(a, b.id()).is_none()
-        })
-        .await;
-        let before = crate::wallpaper::list(a)
-            .into_iter()
-            .find(|w| w.key.device.0 == a.id())
-            .unwrap()
-            .rev;
-        ds[0].change_pixels();
-        until("local wallpaper refreshed while paused", || {
-            crate::wallpaper::list(a)
-                .iter()
-                .any(|w| w.key.device.0 == a.id() && w.rev != before)
-        })
-        .await;
-        let latest = crate::wallpaper::list(a)
-            .into_iter()
-            .find(|w| w.key.device.0 == a.id())
-            .unwrap()
-            .rev;
-        pause(a, false).await;
-        common::active(&[a, b, r]).await;
-        until("resume transmits current wallpaper", || {
-            crate::wallpaper::list(b)
-                .iter()
-                .any(|w| w.key.device.0 == a.id() && w.rev == latest)
-        })
-        .await;
-        assert_eq!(link_id(a, b.id()), Some(link));
-    }
-    for node in nodes {
-        node.shutdown().await;
-    }
-}
-
-#[test]
-fn trail_preferences_remain_local_and_survive_restart() {
-    crate::test_watchdog::run(
-        module_path!(),
-        "trail_preferences_remain_local_and_survive_restart",
-        Some(4),
-        async {
-            let dir = tempfile::tempdir().unwrap();
-            let configs = [
-                oink_test_support::network_config(dir.path().join("a"), "a", 0),
-                oink_test_support::network_config(dir.path().join("b"), "b", 0),
-            ];
-            let a = start_with_clip(&configs[0], &Displays::new("a"), None).await;
-            let b = start_with_clip(&configs[1], &Displays::new("b"), None).await;
-            pair(&a, &b).await;
-            let version = a.layout().1;
-            let mut settings = a.input_settings().unwrap();
-            for duration in [99, 60_001] {
-                settings.cursor_trail_duration_ms = duration;
-                assert!(a.set_input_settings(settings.clone().into()).is_err());
-            }
-            settings.cursor_trail_duration_ms = 10_000;
-            settings.cursor_trail = false;
-            input_preferences(&a, settings).await;
-            assert!(b.input_settings().unwrap().cursor_trail);
-            assert_eq!(b.input_settings().unwrap().cursor_trail_duration_ms, 270);
-            assert_eq!(a.layout().1, version);
-            let local = crate::config::AgentConfig::load_from(&configs[0].data_dir).unwrap();
-            assert!(!local.settings.routing.cursor_trail);
-            assert_eq!(local.settings.cursor_trail_duration_ms, 10_000);
-            a.shutdown().await;
-            b.shutdown().await;
-            let restarted = start_with_clip(&configs[0], &Displays::new("a"), None).await;
-            assert!(!restarted.input_settings().unwrap().cursor_trail);
-            assert_eq!(restarted.input_settings().unwrap().cursor_trail_duration_ms, 10_000);
-            restarted.shutdown().await;
-        },
-    );
-}
-
-#[test]
 fn unavailable_contacts_are_effectively_disabled_without_rewriting_preference() {
     crate::test_watchdog::run(module_path!(), "unavailable contacts settings", Some(4), async {
         let dir = tempfile::tempdir().unwrap();
         let config = oink_test_support::network_config(dir.path().join("a"), "a", 0);
-        let node = start_with_clip(&config, &Displays::new("a"), None).await;
+        let node = start_test_node(&config, &Displays::new("a")).await;
         assert!(node.settings().accept_contacts);
         let settings = serde_json::to_value(node.input_settings().unwrap()).unwrap();
         assert_eq!(settings["accept_contacts"], false);
@@ -928,14 +673,13 @@ fn local_contacts_capability_and_effective_preference_recover() {
             input: input.clone(),
             displays: vec![],
             display_backend: Some(Displays::new("a")),
-            clipboard: None,
             mode_switch_in_callback: true,
             capture_reports_key_repeat: false,
-            cursor_trail: false,
+            native_surfaces: false,
         })
         .await
         .unwrap();
-        let b = start_with_clip(&configs[1], &Displays::new("b"), None).await;
+        let b = start_test_node(&configs[1], &Displays::new("b")).await;
         pair(&a, &b).await;
         let (send, receive) = std::sync::mpsc::channel();
         let subscription = a.subscribe(Arc::new(move |event| {
@@ -1150,8 +894,8 @@ fn contact_acceptance_is_owned_by_the_receiver_and_survives_restart() {
                 oink_test_support::network_config(dir.path().join("a"), "a", 0),
                 oink_test_support::network_config(dir.path().join("b"), "b", 0),
             ];
-            let a = start_with_clip(&configs[0], &Displays::new("a"), None).await;
-            let b = start_with_clip(&configs[1], &Displays::new("b"), None).await;
+            let a = start_test_node(&configs[0], &Displays::new("a")).await;
+            let b = start_test_node(&configs[1], &Displays::new("b")).await;
             pair(&a, &b).await;
             let version = a.layout().1;
             let mut settings = a.input_settings().unwrap();
@@ -1179,142 +923,11 @@ fn contact_acceptance_is_owned_by_the_receiver_and_survives_restart() {
             );
             a.shutdown().await;
             b.shutdown().await;
-            let restarted = start_with_clip(&configs[0], &Displays::new("a"), None).await;
+            let restarted = start_test_node(&configs[0], &Displays::new("a")).await;
             assert!(!restarted.input_settings().unwrap().accept_contacts);
             restarted.shutdown().await;
         },
     );
-}
-
-/// Exercise the whole owner -> dispatcher -> API-event path with real QUIC.
-/// Fake OS callbacks do not access the user's display or wallpaper.
-#[test]
-fn display_callbacks_are_immediate_and_wallpaper_reads_settle() {
-    crate::test_watchdog::run(
-        module_path!(),
-        "display_callbacks_are_immediate_and_wallpaper_reads_settle",
-        Some(4),
-        display_callbacks_are_immediate_and_wallpaper_reads_settle_scenario(),
-    );
-}
-
-async fn display_callbacks_are_immediate_and_wallpaper_reads_settle_scenario() {
-    use crate::api::{ApiEvent, LiveViews};
-    use std::time::Instant;
-    let dir = tempfile::tempdir().unwrap();
-    let displays = [Displays::new("event-a"), Displays::new("event-b")];
-    let a = start_with_clip(
-        &oink_test_support::network_config(dir.path().join("a"), "event-a", 0),
-        &displays[0],
-        None,
-    )
-    .await;
-    let b = start_with_clip(
-        &oink_test_support::network_config(dir.path().join("b"), "event-b", 0),
-        &displays[1],
-        None,
-    )
-    .await;
-    pair(&a, &b).await;
-    active(&a, &b).await;
-    until("initial wallpapers", || {
-        a.wallpapers(false).unwrap().len() == 2 && b.wallpapers(false).unwrap().len() == 2
-    })
-    .await;
-    // Neither the platform sensor poll nor periodic fact publication can repair
-    // a missed callback. The changed value must traverse the event path.
-    for node in [&a, &b] {
-        node.hold_platform_sensor_clock().await;
-        node.link_config().unwrap().hold_periodic_facts();
-    }
-    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
-    let source = a.id();
-    let expected = displays[0].info().pixel_width + 2;
-    let subscriptions: Vec<_> = [&a, &b]
-        .into_iter()
-        .enumerate()
-        .map(|(index, node)| {
-            let send = send.clone();
-            let observed = node.clone();
-            node.subscribe_views(
-                Arc::new(move |event| {
-                    let kind = match event {
-                        ApiEvent::Layout(layout)
-                            if layout
-                                .geometry
-                                .screens
-                                .iter()
-                                .any(|s| s.key.device.0 == source && s.display.pixel_width == expected) =>
-                        {
-                            0
-                        }
-                        ApiEvent::Wallpapers
-                            if observed.wallpapers(false).unwrap().iter().any(|wallpaper| {
-                                wallpaper.key.device.0 == source && wallpaper.image == expected_wallpaper(expected + 2)
-                            }) =>
-                        {
-                            1
-                        }
-                        _ => return,
-                    };
-                    let _ = send.send((kind, index, Instant::now()));
-                }),
-                LiveViews::default(),
-            )
-        })
-        .collect();
-    while receive.try_recv().is_ok() {}
-    // Display owner and C0 fact publication: one source callback, two UI events.
-    let at = Instant::now();
-    displays[0].change_pixels();
-    let mut display = [None, None];
-    {
-        while display.iter().any(Option::is_none) {
-            let (kind, index, when) = receive.recv().await.unwrap();
-            if kind == 0 {
-                display[index].get_or_insert(when.duration_since(at));
-            }
-        }
-    }
-    // Wait for the precise display revision, not equality of two stale snapshots.
-    crate::test_watchdog::until("display wallpaper revision", || {
-        [&a, &b].iter().all(|node| {
-            node.wallpapers(false)
-                .unwrap()
-                .iter()
-                .any(|wallpaper| wallpaper.key.device.0 == source && wallpaper.image == expected_wallpaper(expected))
-        })
-    })
-    .await;
-    let at = Instant::now();
-    displays[0].change_wallpaper();
-    let mut wallpaper = [None, None];
-    {
-        while wallpaper.iter().any(Option::is_none) {
-            let (kind, index, when) = receive.recv().await.unwrap();
-            if kind == 1 {
-                wallpaper[index].get_or_insert(when.duration_since(at));
-            }
-        }
-    }
-    for (i, node) in [&a, &b].into_iter().enumerate() {
-        node.unsubscribe(subscriptions[i]);
-    }
-    a.shutdown().await;
-    b.shutdown().await;
-    eprintln!("UI_LATENCY display={display:?} wallpaper={wallpaper:?}");
-    // Source quiet-window and callback wake boundaries have separate virtual /
-    // causal tests; this integration test checks the exact resulting content.
-}
-
-fn expected_wallpaper(width: u32) -> String {
-    use base64::Engine;
-    let mut jpeg = vec![0xff, 0xd8];
-    jpeg.resize(64, (width % 255) as u8);
-    format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(jpeg)
-    )
 }
 
 #[cfg(windows)]
@@ -1328,10 +941,9 @@ fn healthy_keyboard_card_does_not_depend_on_optional_service_permission() {
             use crate::api::PermissionKind;
             use crate::device_cards::{CardAction, CardCondition, ResourceFaultCode, SharingIcon};
             let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
+            let node = start_test_node(
                 &oink_test_support::network_config(dir.path().into(), "keyboard", 0),
                 &Displays::new("keyboard"),
-                None,
             )
             .await;
             // The recording native backend reports real capture attachment to
@@ -1373,18 +985,17 @@ fn unrelated_input_patch_survives_stored_duplicate_hotkeys() {
         async {
             let dir = tempfile::tempdir().unwrap();
             let config = oink_test_support::network_config(dir.path().join("a"), "a", 0);
-            let node = start_with_clip(&config, &Displays::new("a"), None).await;
-            let mut list = crate::agent_api::default_hotkeys();
-            let duplicate = list
-                .iter()
-                .find(|h| h.action == crate::api::HotkeyAction::LockFocus)
-                .unwrap()
-                .keys
-                .clone();
-            list.iter_mut()
-                .find(|h| h.action == crate::api::HotkeyAction::ToggleSharing)
-                .unwrap()
-                .keys = duplicate;
+            let node = start_test_node(&config, &Displays::new("a")).await;
+            let list: Vec<_> = [1, 2]
+                .into_iter()
+                .map(|i| crate::api::Hotkey {
+                    action: crate::api::HotkeyAction::MovePointerTo,
+                    device: Some(oink_foundation::DeviceId([i; 32]).into()),
+                    profile: None,
+                    enabled: true,
+                    keys: vec!["Ctrl".into(), "Alt".into(), "1".into()],
+                })
+                .collect();
             let warning_log = dir.path().join("hotkey-warnings.log");
             let file = std::fs::File::create(&warning_log).unwrap();
             let subscriber = tracing_subscriber::fmt()
@@ -1403,32 +1014,16 @@ fn unrelated_input_patch_survives_stored_duplicate_hotkeys() {
             tokio::task::spawn_blocking(move || {
                 cloned
                     .set_input_settings(
-                        serde_json::from_value(serde_json::json!({"cursor_trail_duration_ms":270})).unwrap(),
+                        serde_json::from_value(serde_json::json!({"forward_wheel_by_lines":true})).unwrap(),
                     )
                     .unwrap();
                 let mut changed = cloned.input_settings().unwrap().hotkeys;
+                // The local lock escape is a single key, malformed edits are rejected.
                 changed
                     .iter_mut()
-                    .find(|h| h.action == crate::api::HotkeyAction::OpenWindow)
+                    .find(|h| h.action == crate::api::HotkeyAction::LockEscape)
                     .unwrap()
-                    .enabled = true;
-                cloned
-                    .set_input_settings(serde_json::from_value(serde_json::json!({"hotkeys":changed})).unwrap())
-                    .unwrap();
-                // An unrelated shortcut edit survives the old conflict, but a
-                // newly introduced conflict is still refused on its own.
-                let mut changed = cloned.input_settings().unwrap().hotkeys;
-                let keys = changed
-                    .iter()
-                    .find(|h| h.action == crate::api::HotkeyAction::LockFocus)
-                    .unwrap()
-                    .keys
-                    .clone();
-                changed
-                    .iter_mut()
-                    .find(|h| h.action == crate::api::HotkeyAction::OpenWindow)
-                    .unwrap()
-                    .keys = keys;
+                    .keys = vec!["Alt".into(), "X".into()];
                 assert!(
                     cloned
                         .set_input_settings(serde_json::from_value(serde_json::json!({"hotkeys":changed})).unwrap())

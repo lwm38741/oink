@@ -441,7 +441,7 @@ fn disabled_fn_keeps_its_existing_capture_and_focus_behavior() {
 }
 
 #[test]
-fn none_is_dropped_at_source_but_source_shortcuts_and_escape_hold_still_work() {
+fn none_is_dropped_at_source_but_source_shortcuts_and_escape_hold_no_longer_pauses() {
     use crate::hotkey::{Chord, Mods};
     let mut r = router(Os::Windows);
     r.test_connect(SOURCE, 0);
@@ -486,8 +486,8 @@ fn none_is_dropped_at_source_but_source_shortcuts_and_escape_hold_still_work() {
     physical(&mut r, KeyCode::LEFT_CTRL, false);
     r.drain_outputs();
     physical(&mut r, KeyCode::ESCAPE, true);
-    r.tick(1 + r.emergency_hold_us());
-    assert_eq!(r.emergency(), Some(ME));
+    r.tick(6_000_000);
+    assert_eq!(r.emergency(), None);
 }
 
 #[test]
@@ -575,6 +575,7 @@ fn relay_keys(source: &mut Router, target: &mut Router) -> Vec<(KeyCode, bool)> 
 
 fn row_codes() -> Vec<KeyCode> {
     (0x3a..=0x45)
+        .chain([0x4c]) // Quartz kVK_ForwardDelete after Fn+Delete
         .map(KeyCode::keyboard)
         .chain((0x7f..=0x81).map(KeyCode::keyboard))
         .chain(
@@ -584,6 +585,98 @@ fn row_codes() -> Vec<KeyCode> {
             .map(|u| KeyCode::new(KeyCode::PAGE_CONSUMER, u)),
         )
         .collect()
+}
+
+#[test]
+fn mac_windows_custom_maps_both_sides_once_and_releases_after_a_live_edit() {
+    use KeyCode as K;
+    let (mut source, mut target) = fn_row_pair(K::LEFT_CTRL);
+    let mapping = InputTransform::local_initial("macos");
+    let c = K::keyboard(0x06);
+    for (from, to) in [
+        (K::RIGHT_GUI, K::RIGHT_CTRL), // Quartz 0x36 can come from a remapped left Command.
+        (K::LEFT_GUI, K::LEFT_CTRL),
+        (K::LEFT_ALT, K::LEFT_GUI),
+        (K::RIGHT_ALT, K::RIGHT_GUI),
+        (K::LEFT_CTRL, K::LEFT_ALT),
+        (K::RIGHT_CTRL, K::RIGHT_ALT),
+        (K::LEFT_SHIFT, K::LEFT_SHIFT),
+        (K::RIGHT_SHIFT, K::RIGHT_SHIFT),
+    ] {
+        source.set_input_transforms([(ME, mapping.clone())].into());
+        target.set_input_transforms([(ME, mapping.clone())].into());
+        for (code, down) in [(from, true), (c, true), (c, false)] {
+            assert_eq!(physical(&mut source, code, down), Disposition::Swallow);
+        }
+        assert_eq!(
+            relay_keys(&mut source, &mut target),
+            [(to, true), (c, true), (c, false)]
+        );
+        target.set_input_transforms([(ME, InputTransform::default())].into());
+        physical(&mut source, from, false);
+        assert_eq!(relay_keys(&mut source, &mut target), [(to, false)]);
+        assert!(target.key_refs.is_empty());
+    }
+}
+
+#[test]
+fn mac_windows_delete_swap_preserves_repeat_and_omits_the_fn_modifier() {
+    use KeyCode as K;
+    let (mut source, mut target) = fn_row_pair(K::LEFT_CTRL);
+    let back = K::keyboard(0x2a);
+    let forward = K::keyboard(0x4c);
+    let mut mapping = InputTransform::local_initial("macos");
+    for entry in &mut mapping.windows.keyboard.table {
+        if entry.from == back {
+            entry.to = forward;
+        } else if entry.from == forward {
+            entry.to = back;
+        }
+    }
+    mapping.windows.keyboard.table.push(KeyMapping {
+        from: K::APPLE_FN,
+        to: K::LEFT_CTRL,
+    });
+    source.set_input_transforms([(ME, mapping.clone())].into());
+    target.set_input_transforms([(ME, mapping)].into());
+    physical(&mut source, K::APPLE_FN, true);
+    assert_eq!(relay_keys(&mut source, &mut target), [(K::LEFT_CTRL, true)]);
+    for pressed in [true, true, false] {
+        physical(&mut source, forward, pressed);
+    }
+    physical(&mut source, K::APPLE_FN, false);
+    assert_eq!(
+        relay_keys(&mut source, &mut target),
+        [(K::LEFT_CTRL, false), (back, true), (back, true), (back, false)]
+    );
+    physical(&mut source, back, true);
+    physical(&mut source, back, false);
+    assert_eq!(
+        relay_keys(&mut source, &mut target),
+        [(forward, true), (forward, false)]
+    );
+    assert!(target.key_refs.is_empty());
+}
+
+#[test]
+fn a_swallowed_chord_masks_mapped_alt_before_its_release() {
+    use KeyCode as K;
+    let (mut source, mut target) = fn_row_pair(K::LEFT_CTRL);
+    let mapping = InputTransform::local_initial("macos");
+    source.set_input_transforms([(ME, mapping.clone())].into());
+    target.set_input_transforms([(ME, mapping)].into());
+    physical(&mut source, K::RIGHT_CTRL, true);
+    source.mask_menu_keys();
+    physical(&mut source, K::RIGHT_CTRL, false);
+    assert_eq!(
+        relay_keys(&mut source, &mut target),
+        [
+            (K::RIGHT_ALT, true),
+            (K::MENU_MASK, true),
+            (K::MENU_MASK, false),
+            (K::RIGHT_ALT, false)
+        ]
+    );
 }
 
 #[test]
@@ -879,9 +972,7 @@ fn replacement_local_up_retires_only_local_routes_and_their_physical_observation
         assert!(!source.physical_keys.contains(&code));
         assert!(!source.lock_escape_keys.contains(&code));
         assert!(!source.keyboard_pointer_modifiers().contains(&code));
-        if code == KeyCode::ESCAPE {
-            assert!(source.esc_down_at.is_none());
-        }
+        if code == KeyCode::ESCAPE {}
     }
 }
 

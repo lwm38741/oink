@@ -91,12 +91,12 @@ describe.each(['en', 'zh-Hans', 'ja', 'ko'] as const)('counted messages in %s', 
     setLanguage(language);
     const plural = count === 1 ? '' : 's';
     const expected = {
-      en: [`Latency ${count} millisecond${plural}`, `${count} second${plural} ago`, `minute${plural}`, `${count} operation${plural} ${count === 1 ? 'is' : 'are'} still pending and will be interrupted.`],
-      'zh-Hans': [`延迟 ${count} 毫秒`, `${count} 秒前`, '分钟', `还有 ${count} 项操作未完成，退出会中断它们。`],
-      ja: [`遅延 ${count} ミリ秒`, `${count} 秒前`, '分', `完了していない操作が ${count} 件あります。終了すると中断されます。`],
-      ko: [`지연 시간 ${count}밀리초`, `${count}초 전`, '분', `완료되지 않은 작업이 ${count}개 있습니다. 종료하면 중단됩니다.`],
+      en: [`Latency ${count} millisecond${plural}`, `${count} second${plural} ago`, `minute${plural}`],
+      'zh-Hans': [`延迟 ${count} 毫秒`, `${count} 秒前`, '分钟'],
+      ja: [`遅延 ${count} ミリ秒`, `${count} 秒前`, '分'],
+      ko: [`지연 시간 ${count}밀리초`, `${count}초 전`, '분'],
     }[language];
-    expect([tr('延迟 {0} 毫秒', count), tr('{0} 秒前', count), tr('分钟', count), tr('还有 {0} 项操作未完成，退出会中断它们。', count)]).toEqual(expected);
+    expect([tr('延迟 {0} 毫秒', count), tr('{0} 秒前', count), tr('分钟', count)]).toEqual(expected);
   });
   it('keeps measurement symbols invariant', () => {
     setLanguage(language);

@@ -32,10 +32,9 @@ fn options(root: &Path, name: &str, port: u16) -> NodeOptions {
             is_virtual: false,
         }],
         display_backend: None,
-        clipboard: None,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        cursor_trail: false,
+        native_surfaces: false,
     }
 }
 
@@ -56,10 +55,9 @@ fn a_prelogin_working_copy_rejoins_as_the_same_device_and_refuses_pairing() {
         Some(4),
         async {
             let root = tempfile::tempdir().unwrap();
-            // A full member with clipboard and audio owners: they must leave the
+            // A full member with audio owners: they must leave the
             // pre-login peer alone rather than fail its links.
-            let mut full = options(root.path(), "a", 0);
-            full.clipboard = Some(Arc::new(oink_test_support::clipboard::FakeClipboard::new()));
+            let full = options(root.path(), "a", 0);
             let a = Node::start_with_fake_platform(full).await.unwrap();
             let b = Node::start_with_fake_platform(options(root.path(), "b", 0))
                 .await

@@ -484,7 +484,6 @@ impl<'a> OwnerContext<'a> {
         let fault = match option {
             1 => faults.mouse(),
             2 | 5 => faults.keyboard(),
-            3 => faults.clipboard(),
             4 | 15 | 20 => faults.speaker(),
             6 => faults.screen(),
             _ => return None,
@@ -619,7 +618,6 @@ impl<'a> OwnerContext<'a> {
             1 => next_mode.map(CardOptionEdit::MouseMode),
             2 if disabled == Some(true) => Some(CardOptionEdit::KeyboardDisabled(false)),
             2 => next_mode.map(CardOptionEdit::KeyboardMode),
-            3 => mode.map(|m| CardOptionEdit::ClipboardEnabled(m != SharingMode::Shared)),
             6 => mode.map(|m| CardOptionEdit::ScreenShared(m != SharingMode::Shared)),
             _ => None,
         };
@@ -663,13 +661,6 @@ impl<'a> OwnerContext<'a> {
                     SharingMode::Local
                 }
             });
-        let clipboard = self.boolean(3).map(|shared| {
-            if shared {
-                SharingMode::Shared
-            } else {
-                SharingMode::Local
-            }
-        });
         let keyboard_disabled = self.boolean(5);
         let fallback = self
             .facts
@@ -730,8 +721,6 @@ impl<'a> OwnerContext<'a> {
                 keyboard_local: self.action(CardOptionEdit::KeyboardMode(SharingMode::Local)),
                 keyboard_disabled: self.action(CardOptionEdit::KeyboardDisabled(true)),
                 keyboard_enabled: self.action(CardOptionEdit::KeyboardDisabled(false)),
-                clipboard_shared: self.action(CardOptionEdit::ClipboardEnabled(true)),
-                clipboard_local: self.action(CardOptionEdit::ClipboardEnabled(false)),
                 forwarding_enabled: self.action(CardOptionEdit::ForwardingEnabled(true)),
                 forwarding_disabled: self.action(CardOptionEdit::ForwardingEnabled(false)),
             },
@@ -742,7 +731,6 @@ impl<'a> OwnerContext<'a> {
                 resource: self.resource(2, self.mode(2), keyboard_disabled, paused, false),
                 disabled: keyboard_disabled,
             },
-            clipboard: self.resource(3, clipboard, None, paused, false),
             speaker: self.speaker(input, names, paused),
             microphone: self.microphone(input, names),
             game: GameCard {
@@ -1515,10 +1503,6 @@ mod tests {
         let peer = view.cards[1].status.as_ref().unwrap();
         assert_eq!(me.mouse.icon, SharingIcon::Fault);
         assert_eq!(me.mouse.action, CardAction::OpenPermissions);
-        assert_eq!(
-            peer.clipboard.action,
-            CardAction::unavailable(CardActionUnavailable::RemoteFault)
-        );
         assert_eq!(peer.speaker.resource.icon, SpeakerIcon::Fault);
     }
     #[test]

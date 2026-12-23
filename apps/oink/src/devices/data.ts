@@ -1,6 +1,6 @@
 import { tr } from '../i18n';
 import type { Device, ScreenState } from './types';
-export type ShareKind = 'screen' | 'mouse' | 'keyboard' | 'clipboard' | 'speaker';
+export type ShareKind = 'screen' | 'mouse' | 'keyboard' | 'speaker';
 /** Match the input menu's capability and permission gates. */
 export function canDisableInput(d: Device, kind: 'keyboard' | 'mouse'): boolean {
     return !d.unknown && !d.inputPermissionMissing && d.group !== 'offline'
@@ -13,7 +13,7 @@ export function toggleShare(d: Device, kind: ShareKind): Device | null {
         case 'screen':
             return null;
         case 'mouse':
-        case 'clipboard': {
+        {
             const v = d[kind];
             if (v === 'fault' || v === 'unknown')
                 return null;

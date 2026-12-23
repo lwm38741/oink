@@ -1,6 +1,6 @@
 //! Real owner transactions and durable storage with fake platform devices.
 use super::*;
-use crate::snapshot_tests::{Displays, start_with_clip};
+use crate::snapshot_tests::{Displays, start_test_node};
 
 async fn execute(node: &Node, request: Message) -> dto::LocalEditResult {
     let node = node.clone();
@@ -32,10 +32,9 @@ fn legacy_screen_shared_command_edits_global_layout_without_owner_visibility_wri
         Some(4),
         async {
             let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
+            let node = start_test_node(
                 &oink_test_support::network_config(dir.path().join("owner"), "owner", 0),
                 &Displays::new("owner"),
-                None,
             )
             .await;
             let option = dto::LocalOption::ScreenShared;
@@ -87,10 +86,9 @@ fn legacy_screen_preferences_enabled_patch_edits_global_layout_only() {
         Some(4),
         async {
             let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
+            let node = start_test_node(
                 &oink_test_support::network_config(dir.path().join("owner"), "owner", 0),
                 &Displays::new("owner"),
-                None,
             )
             .await;
             let option = dto::LocalOption::ScreenPreferences;
@@ -174,10 +172,9 @@ fn frozen_v1_keyboard_mode_rejects_disabled_value() {
         Some(4),
         async {
             let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
+            let node = start_test_node(
                 &oink_test_support::network_config(dir.path().join("owner"), "owner", 0),
                 &Displays::new("owner"),
-                None,
             )
             .await;
             let binding = TokenBinding {
@@ -213,15 +210,14 @@ fn owner_receipts_fence_replays_stale_revisions_and_failed_persistence() {
         Some(4),
         async {
             let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
+            let node = start_test_node(
                 &oink_test_support::network_config(dir.path().join("owner"), "owner", 0),
                 &Displays::new("owner"),
-                None,
             )
             .await;
             let revision = lock(&node.inner.config)
                 .owner()
-                .revision(dto::LocalOption::ClipboardEnabled)
+                .revision(dto::LocalOption::MouseMode)
                 .unwrap();
             let mut binding = TokenBinding {
                 owner: OwnerVersion {
@@ -231,7 +227,7 @@ fn owner_receipts_fence_replays_stale_revisions_and_failed_persistence() {
                     revision,
                 },
                 operation: TokenOperation::Option {
-                    edit: CardOptionEdit::ClipboardEnabled(false),
+                    edit: CardOptionEdit::MouseMode(crate::device_cards::SharingMode::Local),
                 },
             };
             let id = fresh_request_id();
@@ -242,25 +238,28 @@ fn owner_receipts_fence_replays_stale_revisions_and_failed_persistence() {
             assert!(receipt.fact_sequence().unwrap().is_some());
             let applied_revision = receipt.current().unwrap().unwrap().revision().unwrap();
             assert_eq!(applied_revision, revision + 1);
-            assert!(!node.settings().clipboard_enabled);
-            assert!(
-                !crate::config::AgentConfig::load_from(node.data_dir())
+            assert_eq!(
+                node.settings().routing.mouse_mode,
+                oink_foundation::input::InputMode::Local
+            );
+            assert_eq!(
+                crate::config::AgentConfig::load_from(node.data_dir())
                     .unwrap()
                     .settings
-                    .clipboard_enabled
+                    .routing
+                    .mouse_mode,
+                oink_foundation::input::InputMode::Local
             );
             assert_eq!(execute(&node, request).await, receipt);
             assert_eq!(
-                lock(&node.inner.config)
-                    .owner()
-                    .revision(dto::LocalOption::ClipboardEnabled),
+                lock(&node.inner.config).owner().revision(dto::LocalOption::MouseMode),
                 Some(applied_revision)
             );
 
             let stale = execute(&node, requests::action_request(&binding, &fresh_request_id()).unwrap()).await;
             assert_eq!(stale.reason().unwrap(), Failure::StaleRevision);
             binding.operation = TokenOperation::Option {
-                edit: CardOptionEdit::ClipboardEnabled(true),
+                edit: CardOptionEdit::MouseMode(crate::device_cards::SharingMode::Shared),
             };
             let conflict = execute(&node, requests::action_request(&binding, &id).unwrap()).await;
             assert_eq!(conflict.reason().unwrap(), Failure::StateConflict);
@@ -279,11 +278,12 @@ fn owner_receipts_fence_replays_stale_revisions_and_failed_persistence() {
             assert_eq!(failed.outcome().unwrap(), dto::ControlOutcome::Failed);
             assert_eq!(failed.reason().unwrap(), Failure::PersistenceFailed);
             assert!(!failed.persisted().unwrap());
-            assert!(!node.settings().clipboard_enabled);
             assert_eq!(
-                lock(&node.inner.config)
-                    .owner()
-                    .revision(dto::LocalOption::ClipboardEnabled),
+                node.settings().routing.mouse_mode,
+                oink_foundation::input::InputMode::Local
+            );
+            assert_eq!(
+                lock(&node.inner.config).owner().revision(dto::LocalOption::MouseMode),
                 Some(applied_revision)
             );
             let observed = node
@@ -295,10 +295,10 @@ fn owner_receipts_fence_replays_stale_revisions_and_failed_persistence() {
                 .unwrap()
                 .0
                 .into_iter()
-                .find(|item| item.option() == Ok(dto::LocalOption::ClipboardEnabled))
+                .find(|item| item.option() == Ok(dto::LocalOption::MouseMode))
                 .unwrap();
             assert_eq!(observed.revision().unwrap(), applied_revision);
-            assert_eq!(observed.value().unwrap(), false.write());
+            assert_eq!(observed.value().unwrap(), 1u32.write());
             std::fs::remove_dir(&path).unwrap();
             std::fs::write(&path, saved).unwrap();
             node.shutdown().await;
@@ -314,10 +314,9 @@ fn process_shutdown_flushes_pending_forwarding_preferences_before_returning() {
         Some(4),
         async {
             let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
+            let node = start_test_node(
                 &oink_test_support::network_config(dir.path().join("owner"), "owner", 0),
                 &Displays::new("owner"),
-                None,
             )
             .await;
             let option = dto::LocalOption::ForwardingControls;
@@ -338,121 +337,6 @@ fn process_shutdown_flushes_pending_forwarding_preferences_before_returning() {
 }
 
 #[test]
-fn update_preparation_drains_admitted_preferences_after_closing_new_writes() {
-    const CHILD: &str = "OINK_DEFERRED_UPDATE_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // The watchdog bounds runtime teardown but does not isolate process-global
-        // maintenance admission. A real backend update must run in its own process.
-        let _watchdog = crate::test_watchdog::Scenario::new(module_path!(), "isolated update preparation");
-        let rendezvous = tempfile::tempdir().unwrap();
-        let unrelated_dir = tempfile::tempdir().unwrap();
-        let mut unrelated = crate::config::AgentConfig::load_from(unrelated_dir.path()).unwrap();
-        let test = format!(
-            "{}::update_preparation_drains_admitted_preferences_after_closing_new_writes",
-            module_path!()
-        );
-        let test = test.split_once("::").unwrap().1;
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture"])
-            .env(CHILD, rendezvous.path())
-            .spawn()
-            .unwrap();
-        while !rendezvous.path().join("closed").exists() {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "child exited before closing its gate"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        // Deterministically overlap another fixture's persistence with the closed
-        // child gate; the same overlap failed with WouldBlock in the shared process.
-        let saved = unrelated.save();
-        std::fs::write(rendezvous.path().join("continue"), []).unwrap();
-        assert!(child.wait().unwrap().success());
-        saved.expect("independent test store remains writable while child prepares update");
-        return;
-    }
-    crate::test_watchdog::run(
-        module_path!(),
-        "update_preparation_drains_admitted_preferences_after_closing_new_writes",
-        Some(4),
-        async {
-            let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
-                &oink_test_support::network_config(dir.path().join("owner"), "owner", 0),
-                &Displays::new("owner"),
-                None,
-            )
-            .await;
-            let revision = lock(&node.inner.config)
-                .owner()
-                .revision(dto::LocalOption::ForwardingControls)
-                .unwrap();
-            lock(&node.inner.config)
-                .edit_forwarding_deferred(
-                    revision,
-                    oink_protocol::v1::RawValue::Map([(1, 73u16.write()), (2, false.write())].into_iter().collect()),
-                )
-                .unwrap();
-            let preparing = node.clone();
-            let token = tokio::task::spawn_blocking(move || preparing.prepare_for_update())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(oink_foundation::maintenance::process().closed());
-            let rendezvous = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
-            std::fs::write(rendezvous.join("closed"), []).unwrap();
-            crate::test_watchdog::until("parent persisted its independent store", || {
-                rendezvous.join("continue").exists()
-            })
-            .await;
-            assert!(lock(&node.inner.config).forwarding_persisted());
-            assert_eq!(
-                crate::config::AgentConfig::load_from(node.data_dir())
-                    .unwrap()
-                    .settings
-                    .audio
-                    .forwarding_volume_percent,
-                73
-            );
-            assert!(
-                lock(&node.inner.config)
-                    .edit_forwarding_deferred(
-                        revision + 1,
-                        oink_protocol::v1::RawValue::Map([(1, 74u16.write())].into_iter().collect())
-                    )
-                    .is_err()
-            );
-            drop(token);
-            // An unavailable destination must block quit/update preparation,
-            // retain the accepted memory value, and reopen admission on abort.
-            lock(&node.inner.config)
-                .edit_forwarding_deferred(
-                    revision + 1,
-                    oink_protocol::v1::RawValue::Map([(1, 74u16.write())].into_iter().collect()),
-                )
-                .unwrap();
-            let path = lock(&node.inner.config).settings_path();
-            let backup = path.with_extension("durable");
-            std::fs::rename(&path, &backup).unwrap();
-            std::fs::create_dir(&path).unwrap();
-            let preparing = node.clone();
-            assert!(
-                tokio::task::spawn_blocking(move || preparing.prepare_for_update())
-                    .await
-                    .unwrap()
-                    .is_err()
-            );
-            assert!(!oink_foundation::maintenance::process().closed());
-            assert!(!lock(&node.inner.config).forwarding_persisted());
-            std::fs::remove_dir(&path).unwrap();
-            std::fs::rename(&backup, &path).unwrap();
-            node.shutdown().await;
-        },
-    );
-}
-
-#[test]
 fn remote_desktop_refuses_local_and_remote_resume_at_the_owner() {
     crate::test_watchdog::run(
         module_path!(),
@@ -460,16 +344,14 @@ fn remote_desktop_refuses_local_and_remote_resume_at_the_owner() {
         Some(6),
         async {
             let dir = tempfile::tempdir().unwrap();
-            let node = start_with_clip(
+            let node = start_test_node(
                 &oink_test_support::network_config(dir.path().join("owner"), "owner", 0),
                 &Displays::new("owner"),
-                None,
             )
             .await;
-            let peer = start_with_clip(
+            let peer = start_test_node(
                 &oink_test_support::network_config(dir.path().join("peer"), "peer", 0),
                 &Displays::new("peer"),
-                None,
             )
             .await;
             crate::snapshot_tests::pair(&node, &peer).await;

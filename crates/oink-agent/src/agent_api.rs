@@ -57,13 +57,6 @@ fn apply_layout(node: &Node, source: Source, edit: impl FnOnce(&mut dl::Layout) 
     let task = node.clone();
     block(node, async move { task.edit_layout(source, edit).await }).map_err(command_err)
 }
-fn try_apply_layout(
-    node: &Node,
-    edit: impl FnOnce(&mut dl::Layout) -> ApiResult<()> + Send + 'static,
-) -> ApiResult<()> {
-    let task = node.clone();
-    block(node, async move { task.try_edit_layout(edit).await })
-}
 
 pub(crate) fn parse_os(s: &str) -> Os {
     match s {
@@ -601,7 +594,6 @@ fn display_failure_alert(
 
 pub(crate) fn overview(node: &Node) -> ApiResult<Overview> {
     let members = node.group_members();
-    let settings = node.settings();
     let perms = permission_items(node);
     // 截获没在运行、键鼠权限不全（含「未询问」）、或必需的权限被拒绝：部分不可用。
     let degraded = !node.input_backend().capture_active().unwrap_or(false)
@@ -634,7 +626,6 @@ pub(crate) fn overview(node: &Node) -> ApiResult<Overview> {
             .and_then(|s| s.locked_device)
             .map(|d| device_summary(node, d)),
         focus: node.focus(),
-        onboarding_done: settings.onboarding_done,
         alerts: alerts(node),
     })
 }
@@ -704,27 +695,6 @@ pub(crate) fn layout_api(node: &Node) -> ApiResult<Layout> {
     })
 }
 
-fn screen_preference_patch(
-    display: String,
-    key: u32,
-    value: oink_protocol::v1::RawValue,
-) -> oink_protocol::v1::RawValue {
-    use oink_protocol::v1::RawValue;
-    RawValue::Map(
-        [(
-            1,
-            RawValue::Map(
-                [(
-                    1,
-                    RawValue::Array(vec![RawValue::Map([(1, RawValue::Text(display)), (key, value)].into())]),
-                )]
-                .into(),
-            ),
-        )]
-        .into(),
-    )
-}
-
 fn screen_id(k: &ScreenKey) -> dl::ScreenId {
     dl::ScreenId::new(k.device.0, k.display.clone())
 }
@@ -735,23 +705,11 @@ pub(crate) fn default_hotkeys() -> Vec<Hotkey> {
         device: None,
         profile: None,
         keys: keys.iter().map(|s| s.to_string()).collect(),
-        // Window opening, microphone mute and next-device movement are opt-in.
-        enabled: !matches!(
-            a,
-            HotkeyAction::OpenWindow | HotkeyAction::ToggleMicrophoneMute | HotkeyAction::MovePointerNext
-        ),
+        enabled: true,
     };
     vec![
-        k(HotkeyAction::LockFocus, &["Ctrl", "Alt", "L"]),
         k(HotkeyAction::LockRemoteWindows, &["Meta", "Shift", "L"]),
         k(HotkeyAction::LockEscape, &["Alt"]),
-        k(HotkeyAction::ReturnPointerHome, &["Ctrl", "Alt", "H"]),
-        k(HotkeyAction::ToggleSharing, &["Ctrl", "Alt", "P"]),
-        k(HotkeyAction::PauseAll, &["Ctrl", "Alt", "Shift", "P"]),
-        k(HotkeyAction::OpenWindow, &["Ctrl", "Alt", "A"]),
-        k(HotkeyAction::ToggleGameMode, &["Ctrl", "Alt", "G"]),
-        k(HotkeyAction::ToggleMicrophoneMute, &["Ctrl", "Alt", "M"]),
-        k(HotkeyAction::MovePointerNext, &["Ctrl", "Alt", "N"]),
     ]
 }
 
@@ -775,8 +733,6 @@ pub(crate) fn input_settings(node: &Node) -> InputSettings {
         take_foreground_on_leave: s.routing.take_foreground_on_leave,
         quicker_compat: s.routing.quicker_compat,
         forward_wheel_by_lines: s.routing.forward_wheel_by_lines,
-        sync_unlock_others: s.sync_unlock_others,
-        emergency_hold_ms: s.emergency_hold_ms.get(),
         device_gain: s.screen_preferences.device_gain,
         scroll: ScrollSettings {
             speed: r.remote_scroll_speed,
@@ -800,8 +756,6 @@ pub(crate) fn input_settings(node: &Node) -> InputSettings {
         gestures_enabled: r.forward_gestures,
         return_pointer_on_display_sleep: r.return_pointer_on_display_sleep,
         wake_displays_on_input: r.wake_displays_on_input,
-        cursor_trail: r.cursor_trail,
-        cursor_trail_duration_ms: s.cursor_trail_duration_ms,
         gap_travel: layout_settings.gap_travel,
     }
 }
@@ -813,28 +767,8 @@ fn check_point(p: Point) -> ApiResult<()> {
         Err(invalid("位置必须为有限数值"))
     }
 }
-fn check_size(s: Size) -> ApiResult<()> {
-    if s.w.is_finite() && s.h.is_finite() && s.w > 0.0 && s.h > 0.0 {
-        Ok(())
-    } else {
-        Err(invalid("尺寸必须为正的有限数值"))
-    }
-}
 
 impl AgentApi for Node {
-    fn auto_unlock_status(&self) -> ApiResult<crate::auto_unlock::Status> {
-        crate::auto_unlock::status(self.data_dir())
-    }
-    fn save_auto_unlock(&self, password: crate::auto_unlock::Password) -> ApiResult<()> {
-        crate::auto_unlock::save(self.data_dir(), password)
-    }
-    fn disable_auto_unlock(&self) -> ApiResult<()> {
-        crate::auto_unlock::disable(self.data_dir())
-    }
-
-    fn layout_profile_command(&self, command: crate::layout_profiles::types::Command) -> ApiResult<serde_json::Value> {
-        Ok(Node::layout_profile_command(self, command))
-    }
     fn device_cards(&self) -> ApiResult<crate::device_cards::DeviceCardsView> {
         self.device_cards_snapshot()
     }
@@ -1005,15 +939,7 @@ impl AgentApi for Node {
     fn ack_pairing_event(&self, event_id: crate::device_cards::DecimalU64) -> ApiResult<()> {
         self.link_config()?.ack_pairing_event(event_id.0)
     }
-    fn blocked_devices(&self) -> ApiResult<crate::device_cards::BlockedDevicesSnapshot> {
-        self.link_config()?.blocked_devices()
-    }
-    fn block(&self, operation_id: String, device: DeviceKey) -> ApiResult<crate::device_cards::BlockReply> {
-        self.link_config()?.block(operation_id, device.0)
-    }
-    fn unblock(&self, operation_id: String, device: DeviceKey) -> ApiResult<crate::device_cards::BlockReply> {
-        self.link_config()?.unblock(operation_id, device.0)
-    }
+
     fn notify(&self, notification: Notification) -> ApiResult<Option<NotificationReceipt>> {
         self.raise_notification(notification, None, 0)
     }
@@ -1032,7 +958,6 @@ impl AgentApi for Node {
                 })?;
             UiPreferences::from(&config.settings)
         };
-        self.apply_trail_appearance();
         self.apply_notification_preferences();
         // Native hosts and log filters consume only the durable applied value.
         crate::logs::set_max_mb(applied.log_max_mb.get().into()).map_err(|error| ApiError::Internal {
@@ -1043,59 +968,8 @@ impl AgentApi for Node {
         })?;
         #[cfg(target_os = "macos")]
         crate::backend::set_status_icon_visible(applied.show_status_icon);
-        if self.native_services_enabled()
-            && (patch.value().get("paste_as_file").is_some() || patch.value().get("ui_language").is_some())
-        {
-            crate::paste_file::apply(&self.settings()).map_err(|error| ApiError::Internal {
-                message: format!("applying Paste as File: {error}"),
-            })?;
-        }
         self.emit(ApiEvent::UiPreferences(applied.clone()));
         Ok(applied)
-    }
-
-    fn submit_crash_capsule(
-        &self,
-        generation: u64,
-        crash: oink_telemetry::SafeCrash,
-        collected_at: u64,
-    ) -> ApiResult<()> {
-        self.inner
-            .reports
-            .submit_crash(generation, crash, collected_at)
-            .map_err(|_| ApiError::Internal {
-                message: "Crash capsule rejected".into(),
-            })
-    }
-    fn report_status(&self) -> ApiResult<crate::telemetry::ReportStatus> {
-        Ok(self.inner.reports.status())
-    }
-    fn set_report_consent(
-        &self,
-        expected_generation: u64,
-        choice: oink_telemetry::Choice,
-        policy_version: u16,
-    ) -> ApiResult<()> {
-        let result = self
-            .inner
-            .reports
-            .set(expected_generation, choice, policy_version, |consent| {
-                let mut config = self.inner.config.lock().map_err(|_| oink_telemetry::Error::Io)?;
-                let previous = config.settings.reports;
-                config.settings.reports = consent;
-                if config.save().is_err() {
-                    config.settings.reports = previous;
-                    return Err(oink_telemetry::Error::Io);
-                }
-                Ok(())
-            });
-        // A failed save can still close reporting in memory and advance the
-        // denial fence. Publish that actual off state so native capture revokes
-        // even when the command must return a persistence failure.
-        self.emit(ApiEvent::ReportStatusChanged(self.inner.reports.status()));
-        result.map_err(|_| ApiError::Internal {
-            message: "Report consent could not be stored; refresh report status".into(),
-        })
     }
 
     fn reset_group_state(&self) -> ApiResult<()> {
@@ -1143,9 +1017,7 @@ impl AgentApi for Node {
         Ok(self.game_status().into())
     }
     fn set_screen_disabled(&self, device: DeviceKey, disabled: bool) -> ApiResult<()> {
-        self.commit_manual_visibility(device, None, disabled, || {
-            self.edit_global_visibility(device, None, disabled)
-        })
+        self.edit_global_visibility(device, None, disabled)
     }
     fn set_input_transform(&self, device: DeviceKey, settings: InputTransform) -> ApiResult<()> {
         self.edit_device_option_with(device, dto::LocalOption::InputTransform, |current| {
@@ -1259,127 +1131,14 @@ impl AgentApi for Node {
         layout_api(self)
     }
 
-    fn set_screen_gain(&self, screen: ScreenKey, gain: f64) -> ApiResult<()> {
-        if !(0.1..=5.0).contains(&gain) {
-            return Err(invalid("Gain must be within 0.1–5"));
-        }
-        let id = screen_id(&screen);
-        if Node::layout(self).0.screen(&id).is_none() {
-            return Err(not_found("没有这块屏幕"));
-        }
-        self.edit_device_option(
-            screen.device,
-            dto::LocalOption::ScreenPreferences,
-            screen_preference_patch(screen.display, 2, gain.write()),
-        )
-    }
-
-    fn set_screen_remote_gain(&self, screen: ScreenKey, gain: f64) -> ApiResult<()> {
-        if !(0.1..=5.0).contains(&gain) {
-            return Err(invalid("Gain must be within 0.1–5"));
-        }
-        let id = screen_id(&screen);
-        if Node::layout(self).0.screen(&id).is_none() {
-            return Err(not_found("没有这块屏幕"));
-        }
-        self.edit_device_option(
-            screen.device,
-            dto::LocalOption::ScreenPreferences,
-            screen_preference_patch(screen.display, 4, gain.write()),
-        )
-    }
-
     fn set_screen_hidden(&self, screen: ScreenKey, hidden: bool) -> ApiResult<()> {
         let id = screen_id(&screen);
         if Node::layout(self).0.screen(&id).is_none() {
             return Err(not_found("没有这块屏幕"));
         }
-        if self
-            .profile_snapshot()
-            .ok()
-            .and_then(|state| state.devices.into_iter().find(|d| d.device == screen.device))
-            .is_some_and(|device| device.availability == crate::layout_profiles::types::Availability::Offline)
-        {
-            return Err(ApiError::InvalidState {
-                message: "离线设备只能整体隐藏屏幕".into(),
-            });
-        }
-        self.commit_manual_visibility(screen.device, Some(&screen.display), hidden, || {
-            self.edit_global_visibility(screen.device, Some(&screen.display), hidden)
-        })
+        self.edit_global_visibility(screen.device, Some(&screen.display), hidden)
     }
 
-    fn preview_layout_projection(
-        &self,
-        gesture: u64,
-        placements: Vec<Placement>,
-        affected: Vec<ScreenKey>,
-        ended: bool,
-        arrangement: Option<Box<crate::layout_profiles::types::ArrangementSnapshot>>,
-    ) -> ApiResult<()> {
-        crate::projection::preview_ui_arrangement(self, gesture, placements, affected, ended, arrangement)
-    }
-
-    fn preview_move_screen(&self, screen: ScreenKey, origin: Point) -> ApiResult<Option<LayoutGeometry>> {
-        check_point(origin)?;
-        let l = Node::layout(self).0;
-        let id = screen_id(&screen);
-        if l.screen(&id).is_none() {
-            return Err(not_found("没有这块屏幕"));
-        }
-        Ok(l.preview_move(&id, origin).map(|l| geometry(self, &l)))
-    }
-
-    fn preview_move_device(&self, device: DeviceKey, delta: Point) -> ApiResult<Option<LayoutGeometry>> {
-        check_point(delta)?;
-        Ok(Node::layout(self)
-            .0
-            .preview_move_device(device.0, delta)
-            .map(|l| geometry(self, &l)))
-    }
-
-    fn move_screen(&self, screen: ScreenKey, origin: Point) -> ApiResult<Layout> {
-        check_point(origin)?;
-        try_apply_layout(self, move |l| {
-            if l.move_screen(&screen_id(&screen), origin) {
-                Ok(())
-            } else {
-                Err(not_found("没有这块屏幕"))
-            }
-        })?;
-        layout_api(self)
-    }
-
-    fn move_device(&self, device: DeviceKey, delta: Point) -> ApiResult<Layout> {
-        check_point(delta)?;
-        try_apply_layout(self, move |l| {
-            if l.move_device(device.0, delta) {
-                Ok(())
-            } else {
-                Err(not_found("设备没有屏幕"))
-            }
-        })?;
-        layout_api(self)
-    }
-
-    fn set_screen_size(&self, screen: ScreenKey, size: Size) -> ApiResult<Layout> {
-        check_size(size)?;
-        try_apply_layout(self, move |l| {
-            if l.resize_screen(&screen_id(&screen), size) {
-                Ok(())
-            } else {
-                Err(not_found("没有这块屏幕"))
-            }
-        })?;
-        layout_api(self)
-    }
-
-    fn wallpapers(&self, refresh: bool) -> ApiResult<Vec<crate::api::ScreenWallpaper>> {
-        if refresh {
-            crate::wallpaper::refresh(self);
-        }
-        Ok(crate::wallpaper::list(self))
-    }
     fn record_mouse_shortcut(&self, token: String, active: bool) -> ApiResult<()> {
         self.input_thread()?
             .send(crate::threads::input::InputCommand::RecordMouseShortcut { token, active });
@@ -1390,13 +1149,8 @@ impl AgentApi for Node {
     }
 
     fn set_input_settings(&self, patch: PreferencePatch<InputSettings>) -> ApiResult<()> {
-        // Match catalog-command lock order so deletion cannot race a local binding save.
-        let _profiles = patch
-            .value()
-            .get("hotkeys")
-            .map(|_| crate::node::lock(&self.inner.profiles.gate));
         let _gate = self.owner_gate();
-        let mut s = patch.apply(&input_settings(self))?;
+        let s = patch.apply(&input_settings(self))?;
         let edits_contacts = patch.value().get("accept_contacts").is_some();
         if edits_contacts && s.accept_contacts && !self.contacts_injection_available() {
             return Err(invalid("Native contact injection is unavailable"));
@@ -1407,37 +1161,12 @@ impl AgentApi for Node {
         if !(0.1..=5.0).contains(&s.device_gain) {
             return Err(invalid("Device gain must be within 0.1–5"));
         }
-        if !oink_display::layout::valid_cursor_trail_duration_ms(s.cursor_trail_duration_ms) {
-            return Err(invalid("Cursor trail duration must be within 100–60000 ms"));
-        }
-        let emergency_hold = crate::config::EmergencyHoldMs::try_from(s.emergency_hold_ms).map_err(invalid)?;
         // Released 0.3.3 configurations can contain conflicting local
         // shortcuts after a group merge. Reject bad shortcut edits, but do not
         // let existing shortcut damage veto an unrelated preference patch.
         if patch.value().get("hotkeys").is_some() {
             let previous = self.effective_hotkeys();
             crate::hotkeys::validate_edits(&s.hotkeys, &previous).map_err(invalid)?;
-            let state = self.profile_snapshot().map_err(|e| invalid(e.message))?;
-            for h in s.hotkeys.iter().filter(|h| !previous.contains(h)) {
-                if h.action == HotkeyAction::SwitchLayout
-                    && !state.profiles.iter().any(|p| Some(&p.id) == h.profile.as_ref())
-                {
-                    return Err(invalid("Layout profile no longer exists"));
-                }
-                if h.action == HotkeyAction::SwitchLayout
-                    && !h.keys.is_empty()
-                    && oink_routing::Chord::parse(&h.keys).ok()
-                        == oink_routing::Chord::parse(&s.keyboard_release_keys).ok()
-                {
-                    return Err(invalid("hotkey_conflict:keyboard_release"));
-                }
-            }
-            // Initialization can prune a saved orphan while taking the snapshot.
-            // Do not let an unchanged entry in the incoming projection resurrect it.
-            s.hotkeys.retain(|h| {
-                h.action != HotkeyAction::SwitchLayout
-                    || state.profiles.iter().any(|p| Some(&p.id) == h.profile.as_ref())
-            });
         }
         // InputSettings is flat; explicit local overrides use the durable routing path.
         // Preserve an explicit choice equal to the default without pinning siblings.
@@ -1494,11 +1223,7 @@ impl AgentApi for Node {
             routing.forward_gestures = s.gestures_enabled;
             routing.return_pointer_on_display_sleep = s.return_pointer_on_display_sleep;
             routing.wake_displays_on_input = s.wake_displays_on_input;
-            routing.cursor_trail = s.cursor_trail;
-            candidate.cursor_trail_duration_ms = s.cursor_trail_duration_ms;
             candidate.event_frequency = s.event_frequency;
-            candidate.emergency_hold_ms = emergency_hold;
-            candidate.sync_unlock_others = s.sync_unlock_others;
             candidate.screen_preferences.device_gain = s.device_gain;
             candidate.speed_mode = match s.pointer.scaling {
                 PointerScaling::Physical => SpeedMode::Physical,
@@ -1509,257 +1234,19 @@ impl AgentApi for Node {
             }
         })?;
         drop(_gate);
-        drop(_profiles);
-        if patch.value().get("gap_travel").is_some() {
-            self.commit_manual_layout(move |layout| {
-                layout.settings.gap_travel = s.gap_travel;
-                Ok(())
-            })?;
+        if patch.value().get("gap_travel").is_some() && self.layout().0.settings.gap_travel != s.gap_travel {
+            self.link_config()?
+                .edit_settings(Box::new(move |layout| layout.gap_travel = s.gap_travel))?;
         }
         Ok(())
     }
 
-    fn cache_usage(&self, device: Option<DeviceKey>) -> ApiResult<Vec<CacheDevice>> {
-        let node = self.clone();
-        block(self, async move {
-            crate::cache::query(node, device, false).await.map(|r| r.0)
-        })
-    }
-    fn clear_cache(&self, device: Option<DeviceKey>) -> ApiResult<CacheDeviceClear> {
-        let node = self.clone();
-        block(self, async move {
-            let (usage, result) = crate::cache::query(node, device, true).await?;
-            Ok(CacheDeviceClear {
-                device: usage[0].device,
-                result: result.expect("clear result"),
-            })
-        })
-    }
-    fn received_files_usage(&self) -> ApiResult<ReceivedFilesUsage> {
-        let observed = self.native_services_enabled().then(oink_clipboard::received::usage);
-        let mut usage = observed.and_then(Result::ok).unwrap_or_else(|| ReceivedFilesUsage {
-            incomplete: self.native_services_enabled(),
-            time_basis: if cfg!(windows) {
-                oink_clipboard::received::Basis::LastUsed
-            } else {
-                oink_clipboard::received::Basis::Received
-            },
-            ..Default::default()
-        });
-        usage.cleanup = self.settings().received_files_cleanup;
-        Ok(usage)
-    }
-    fn set_received_files_cleanup(&self, cleanup: ReceivedFilesCleanup) -> ApiResult<()> {
-        let _gate = self.owner_gate();
-        lock(&self.inner.config)
-            .update_local(&serde_json::json!({"received_files_cleanup":cleanup}), |settings| {
-                settings.received_files_cleanup = cleanup
-            })
-            .map_err(|e| unavailable(e.to_string()))?;
-        if self.native_services_enabled() {
-            oink_clipboard::received::configure(cleanup);
-        }
-        self.emit(ApiEvent::ReceivedFilesUsage(self.received_files_usage()?));
-        Ok(())
-    }
-    fn open_received_files(&self) -> ApiResult<()> {
-        oink_clipboard::received::open().map_err(|e| unavailable(e.to_string()))
-    }
-    fn clipboard_settings(&self) -> ApiResult<ClipboardSettings> {
-        Ok(match self.clipboard() {
-            Some(c) => c.settings(),
-            None => self.settings().clipboard.unwrap_or_else(crate::clip::default_settings),
-        }
-        .into())
-    }
-
-    fn set_clipboard_settings(&self, patch: PreferencePatch<ClipboardSettings>) -> ApiResult<()> {
-        let _gate = self.owner_gate();
-        let s = patch.apply(&self.clipboard_settings()?)?;
-        lock(&self.inner.config)
-            .update_local(&serde_json::json!({"clipboard":patch.value()}), |settings| {
-                settings.clipboard = Some(s.into())
-            })
-            .map_err(|error| unavailable(error.to_string()))?;
-        if let Some(clipboard) = self.clipboard() {
-            clipboard.set_settings(s.into());
-        }
-        self.emit(ApiEvent::ClipboardSettings(s));
-        Ok(())
-    }
-
-    fn clipboard_transfer(&self) -> ApiResult<Option<FileTransferStatus>> {
-        Ok(self.clipboard().and_then(|c| c.transfer()))
-    }
-    fn fetch_clipboard_files(&self) -> ApiResult<()> {
-        self.clipboard()
-            .ok_or_else(|| ApiError::Unavailable {
-                message: "剪贴板服务不可用".into(),
-            })?
-            .fetch_files();
-        Ok(())
-    }
-    fn cancel_clipboard_files(&self) -> ApiResult<()> {
-        self.clipboard()
-            .ok_or_else(|| ApiError::Unavailable {
-                message: "剪贴板服务不可用".into(),
-            })?
-            .cancel_files();
-        Ok(())
-    }
-
-    fn clipboard_activity(&self) -> ApiResult<Vec<ClipActivity>> {
-        Ok(self.clipboard().map(|c| c.activity()).unwrap_or_default())
-    }
-
-    fn file_provider_status(&self) -> ApiResult<FileProviderStatus> {
-        #[cfg(target_os = "macos")]
-        {
-            // Reading the IPC snapshot also requests a current read-only domain
-            // observation. The worker owns native calls; this never opens Finder.
-            self.inner.file_provider_wake.notify_one();
-            Ok(lock(&self.inner.file_provider).snapshot())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Ok(FileProviderStatus::default())
-        }
-    }
-
-    fn open_file_provider_enable(&self) -> ApiResult<()> {
-        #[cfg(target_os = "macos")]
-        {
-            lock(&self.inner.file_provider).request_open();
-            self.inner.file_provider_wake.notify_one();
-            crate::file_provider::report(self);
-            Ok(())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Err(ApiError::Unsupported {
-                message: "当前系统不使用 macOS File Provider".into(),
-            })
-        }
-    }
-
-    fn file_provider_placeholder_pool(&self) -> ApiResult<FileProviderPlaceholderStatus> {
-        let enabled = self.settings().file_provider_placeholder_pool;
-        #[cfg(target_os = "macos")]
-        let stock = Some(oink_clipboard::file_provider::placeholder_pool_status().into());
-        #[cfg(not(target_os = "macos"))]
-        let stock = None;
-        Ok(FileProviderPlaceholderStatus {
-            enabled,
-            supported: cfg!(target_os = "macos"),
-            stock,
-        })
-    }
-
-    fn set_file_provider_placeholder_pool(&self, enabled: bool) -> ApiResult<()> {
-        #[cfg(target_os = "macos")]
-        {
-            crate::file_provider::set_placeholder_pool(self, enabled)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = enabled;
-            Err(ApiError::Unsupported {
-                message: "当前系统不使用 macOS File Provider".into(),
-            })
-        }
-    }
-
-    fn update_status(&self) -> ApiResult<UpdateStatus> {
-        Ok(self.query_update_status())
-    }
-    fn update_command(&self, command: UpdateCommand) -> ApiResult<UpdateStatus> {
-        self.execute_update_command(command)
-    }
-    fn audio_quality(&self) -> ApiResult<AudioQuality> {
-        Ok(lock(&self.inner.audio_quality)
-            .view((oink_audio::diagnostics::monotonic_us(std::time::Instant::now()).max(0) / 1000) as u64))
-    }
-    fn connection_quality(&self) -> ApiResult<ConnectionQuality> {
-        Ok(
-            crate::node::lock(&self.inner.quality)
-                .view(crate::connection_quality::now_ms_at(std::time::Instant::now())),
-        )
-    }
     fn status(&self) -> ApiResult<StatusView> {
         status_view(self)
     }
 
     fn logs(&self, after: Option<u64>, limit: u32) -> ApiResult<Vec<LogLine>> {
         Ok(crate::logs::recent(after, limit.clamp(1, 2000) as usize))
-    }
-
-    fn export_diagnostics_range(&self, last_minutes: Option<u32>) -> ApiResult<DiagnosticsBundle> {
-        if last_minutes == Some(0) {
-            return Err(ApiError::Internal {
-                message: "minutes must be positive".into(),
-            });
-        }
-        let d = self.inner.diagnostics.get().ok_or_else(|| ApiError::Unavailable {
-            message: "diagnostics unavailable".into(),
-        })?;
-        let b = d
-            .save_group_range(last_minutes)
-            .map_err(|e| ApiError::Internal { message: e.to_string() })?;
-        Ok(DiagnosticsBundle {
-            path: b.path,
-            bytes: b.bytes,
-            cutoff_complete: b.cutoff_complete,
-            included_device_count: b.included_device_count,
-            missing_device_count: b.missing_device_count,
-        })
-    }
-    fn diagnostics_folder(&self) -> ApiResult<String> {
-        let d = self.inner.diagnostics.get().ok_or_else(|| ApiError::Unavailable {
-            message: "diagnostics unavailable".into(),
-        })?;
-        d.recorder
-            .folder()
-            .map_err(|e| ApiError::Internal { message: e.to_string() })
-    }
-    fn diagnostics_status(&self) -> ApiResult<DiagnosticRecorderStatus> {
-        let d = self.inner.diagnostics.get().ok_or_else(|| ApiError::Unavailable {
-            message: "diagnostics unavailable".into(),
-        })?;
-        Ok(d.recorder.status())
-    }
-
-    fn set_diagnostics_enabled(&self, enabled: bool) -> ApiResult<()> {
-        let d = self.inner.diagnostics.get().ok_or_else(|| ApiError::Unavailable {
-            message: "diagnostics unavailable".into(),
-        })?;
-        let _owner = self.owner_gate();
-        {
-            let mut config = lock(&self.inner.config);
-            config
-                .update(|settings| settings.diagnostics_enabled = enabled)
-                .map_err(|e| ApiError::Internal { message: e.to_string() })?;
-        }
-        let applied = d.recorder.set_enabled(enabled);
-        #[cfg(target_os = "macos")]
-        if self.inner.native_services {
-            crate::logs::set_native_exception_capture(d.recorder.enabled());
-        }
-        #[cfg(windows)]
-        if self.inner.native_services {
-            self.inner.reports.set_local_capture(d.recorder.crash_target());
-        }
-        // A filesystem failure can leave the durable preference enabled while
-        // the recorder is safely off. Native observations follow actual state.
-        oink_input::native_lifecycle::set_lifecycle(d.recorder.enabled());
-        applied.map_err(|e| ApiError::Internal { message: e.to_string() })?;
-        self.drain_input_trace();
-        if enabled && let Ok(input) = self.input_thread() {
-            input.send(crate::threads::input::InputCommand::DiagnosticsSnapshot);
-        }
-        d.recorder.refresh_environment();
-        #[cfg(windows)]
-        self.emit(ApiEvent::ReportStatusChanged(self.inner.reports.status()));
-        Ok(())
     }
 
     fn permissions(&self) -> ApiResult<Vec<PermissionItem>> {
@@ -1895,13 +1382,6 @@ impl AgentApi for Node {
         r.map(|_| ()).map_err(|e| ApiError::Internal { message: e.to_string() })
     }
 
-    fn complete_onboarding(&self) -> ApiResult<()> {
-        self.update_settings(|s| s.onboarding_done = true)
-            .map_err(|error| unavailable(error.to_string()))?;
-        self.emit(ApiEvent::Overview(overview(self)?));
-        Ok(())
-    }
-
     // Login registration is queried from the OS instead of persisted settings.
     // 平台模块登记相应应用入口；界面只显示后台返回/推送的实际系统状态。
     fn launch_at_login_status(&self) -> ApiResult<LaunchAtLoginStatus> {
@@ -1957,7 +1437,7 @@ impl AgentApi for Node {
 
 pub(crate) fn peer_statuses(node: &Node) -> Vec<PeerStatus> {
     let me = node.id();
-    let quality = lock(&node.inner.quality).view(crate::connection_quality::now_ms_at(std::time::Instant::now()));
+
     let input = node.input_status().ok();
     let contacts_enabled = true;
     node.group_members()
@@ -1981,12 +1461,7 @@ pub(crate) fn peer_statuses(node: &Node) -> Vec<PeerStatus> {
                 contacts_path: PeerContactsPath::derive(contacts_enabled, capacity),
                 sharing: sharing_state(node, id),
                 link: link_info(node, id),
-                rtt_history_ms: quality
-                    .peers
-                    .iter()
-                    .find(|p| p.device.0 == id)
-                    .map(|p| p.samples.iter().filter_map(|s| s.rtt_ms).collect())
-                    .unwrap_or_default(),
+                rtt_history_ms: Vec::new(),
             }
         })
         .collect()
@@ -2084,31 +1559,6 @@ mod link_tests;
 mod permission_tests {
     use super::*;
     use PermissionKind::*;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn file_provider_status_requests_fresh_observation_without_requesting_enablement() {
-        crate::test_watchdog::run(module_path!(), "file_provider_status_refresh", Some(2), async {
-            let dir = tempfile::tempdir().unwrap();
-            // Fake platform has no native provider worker to consume the signal.
-            let node = crate::snapshot_tests::start_with_clip(
-                &oink_test_support::network_config(dir.path().into(), "provider-status", 0),
-                &crate::snapshot_tests::Displays::new("provider-status"),
-                None,
-            )
-            .await;
-            let before = lock(&node.inner.file_provider).snapshot();
-            let observed = node.inner.file_provider_wake.notified();
-            tokio::pin!(observed);
-            observed.as_mut().enable();
-            assert_eq!(node.file_provider_status().unwrap(), before);
-            tokio::time::timeout(std::time::Duration::from_secs(1), observed)
-                .await
-                .expect("status query must wake a read-only refresh");
-            assert!(!lock(&node.inner.file_provider).snapshot().opening);
-            node.shutdown().await;
-        });
-    }
 
     #[test]
     fn display_alerts_require_completed_failure_not_pending_peer_facts() {
@@ -2267,10 +1717,9 @@ mod permission_tests {
     fn permissions_api_preserves_the_platform_set_and_rejects_nonexistent_grants() {
         crate::test_watchdog::run(module_path!(), "permissions_api_platform_set", Some(2), async {
             let dir = tempfile::tempdir().unwrap();
-            let node = crate::snapshot_tests::start_with_clip(
+            let node = crate::snapshot_tests::start_test_node(
                 &oink_test_support::network_config(dir.path().into(), "permissions", 0),
                 &crate::snapshot_tests::Displays::new("permissions"),
-                None,
             )
             .await;
             let (os, major) = local_permission_platform();

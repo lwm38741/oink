@@ -1,7 +1,7 @@
 import { tr, trNodes } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
-import { Button, ContextMenu, MenuItem, MenuSeparator, Dialog, Dots, Icon, Input, PinInput, Spinner, Tooltip, speed, useBusy } from 'oink-ui';
+import { Button, ContextMenu, MenuItem, Dialog, Dots, Icon, Input, PinInput, Spinner, Tooltip, speed, useBusy } from 'oink-ui';
 import type { DialogProps } from 'oink-ui';
 import { NearbyRow } from './AddPanel';
 import { agent } from '../api/store';
@@ -103,7 +103,7 @@ export function ManualSearch({ pairing, autoFocus = true }: {
           <div>
             <div className="manual__found">
               
-              <ContextMenu menu={<><MenuItem icon="plus" onSelect={() => {void actions.pairFound(found).catch(()=>{});}}>{tr('配对')}</MenuItem><MenuSeparator/><MenuItem icon="block" tone="danger" onSelect={() => {void actions.block(found).catch(()=>agent.fail('persistence_failed'));}}>{tr('屏蔽')}</MenuItem></>}><div><NearbyRow peer={found} sub={found.deviceId} onConnect={() => actions.pairFound(found)}/></div></ContextMenu>
+              <ContextMenu menu={<MenuItem icon="plus" onSelect={() => {void actions.pairFound(found).catch(()=>{});}}>{tr('配对')}</MenuItem>}><div><NearbyRow peer={found} sub={found.deviceId} onConnect={() => actions.pairFound(found)}/></div></ContextMenu>
             </div>
           </div>
         </div>)}

@@ -12,8 +12,6 @@ pub(crate) fn shows_on_start(login: bool, background: bool) -> bool {
 pub enum View {
     Main,
     Panel,
-    About,
-    Quit,
 }
 
 impl View {
@@ -21,8 +19,6 @@ impl View {
         match self {
             Self::Main => "main",
             Self::Panel => "panel",
-            Self::About => "about",
-            Self::Quit => "quit",
         }
     }
 
@@ -31,9 +27,7 @@ impl View {
     }
 
     pub fn from_label(label: &str) -> Option<Self> {
-        [Self::Main, Self::Panel, Self::About, Self::Quit]
-            .into_iter()
-            .find(|view| view.label() == label)
+        [Self::Main, Self::Panel].into_iter().find(|view| view.label() == label)
     }
 }
 
@@ -51,14 +45,13 @@ pub enum OpenTrigger {
     Launch,
     SecondInstance,
     Tray,
-    Hotkey,
     WindowAction,
     Backend,
 }
 impl OpenTrigger {
     pub fn activation(self) -> Activation {
         match self {
-            Self::Launch | Self::SecondInstance | Self::Tray | Self::Hotkey | Self::WindowAction => Activation::User,
+            Self::Launch | Self::SecondInstance | Self::Tray | Self::WindowAction => Activation::User,
             Self::Backend => Activation::Background,
         }
     }
@@ -179,9 +172,9 @@ mod window_ready_tests {
         assert!(!gate.created("main"));
         assert!(!gate.ready("main", old));
         assert!(!gate.can_show("main"));
-        let about = gate.begin_creation("about");
-        assert!(!gate.created("about"));
-        assert!(gate.ready("about", about));
+        let panel = gate.begin_creation("panel");
+        assert!(!gate.created("panel"));
+        assert!(gate.ready("panel", panel));
         assert!(!gate.can_show("main"));
         assert!(gate.ready("main", current));
     }
@@ -240,18 +233,12 @@ mod tests {
     #[test]
     fn panel_never_requests_regular_activation() {
         assert!(!View::Panel.normal());
-        for view in [View::Main, View::About, View::Quit] {
+        {
+            let view = View::Main;
             assert!(view.normal());
             assert_eq!(View::from_label(view.label()), Some(view));
         }
         assert_eq!(View::from_label("untrusted"), None);
-    }
-
-    #[test]
-    fn update_flow_has_no_window_of_its_own() {
-        // The update dialog is a modal inside the main window.
-        assert_eq!(View::from_label("upgrade"), None);
-        assert!(serde_json::from_str::<View>("\"upgrade\"").is_err());
     }
 
     #[test]
@@ -291,7 +278,6 @@ mod activation_tests {
             OpenTrigger::Launch,
             OpenTrigger::SecondInstance,
             OpenTrigger::Tray,
-            OpenTrigger::Hotkey,
             OpenTrigger::WindowAction,
         ] {
             assert_eq!(trigger.activation(), Activation::User);
