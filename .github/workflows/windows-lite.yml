@@ -1,0 +1,52 @@
+name: Windows Lite
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build or check the Windows x64 desktop client
+        type: choice
+        options: [build, check]
+        default: build
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24.14.1'
+      - run: rustup toolchain install 1.99.0 --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          cache-on-failure: true
+          shared-key: windows-x64-lite
+      - run: npm ci
+      - run: npm run build -w apps/oink
+      - name: Check Windows targets
+        if: inputs.mode == 'check'
+        timeout-minutes: 15
+        run: cargo check --locked -p oink-ui -p oink-agent --features oink-ui/custom-protocol --tests --keep-going --message-format short
+      - name: Build x64
+        if: inputs.mode == 'build'
+        timeout-minutes: 15
+        run: cargo build --locked --release -p oink-ui --features custom-protocol --bin oink --message-format short
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.mode == 'build'
+        with:
+          name: KVM-Lite-Windows-x64
+          path: target/release/oink.exe
+          if-no-files-found: error
+          retention-days: 7
