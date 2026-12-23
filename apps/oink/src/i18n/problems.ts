@@ -49,23 +49,18 @@ export function problemText(code: string): string {
 }
 
 export const startupMessages = {
-  waiting: ['正在等待 Oink 服务启动…', 'Waiting for the Oink service to start…', '电脑刚开机或刚装好 Oink 时，服务需要一点时间准备。准备好后会自动连接，不用做任何操作', "Right after startup or installation, the service needs a moment to get ready. Oink connects automatically when it’s ready"],
-  missing: ['Oink 服务没有安装', "The Oink service isn't installed", 'Oink 需要的系统服务不在这台电脑上，可能是安装没有完成。请下载最新安装包，重新安装 Oink', "A system service Oink needs isn't on this PC. Download the latest installer and reinstall Oink"],
-  stopped: ['Oink 服务已停止', 'The Oink service is stopped', '请打开「服务」，找到 OinkInput 并启动它。服务就绪后，Oink 会自动连接。如果还是不行，请重新安装 Oink', 'Open Services, find OinkInput and start it. Oink will connect automatically when the service is ready. If that doesn’t help, reinstall Oink'],
-  disabled: ['Oink 服务已被禁用', 'The Oink service is disabled', '请打开「服务」，把 OinkInput 的启动类型改为「自动」并启动它。服务就绪后，Oink 会自动连接', 'In Services, set OinkInput to Automatic and start it. Oink will connect automatically when the service is ready'],
-  session: ['请在这台电脑前登录后使用', 'Sign in at this PC to use Oink', '这个登录会话已断开，或电脑已切换到其他用户，Oink 暂时不能在这里运行。回到这台电脑前登录后会自动重试', 'This session is disconnected or another user is active. Oink retries when this account is active again'],
+  waiting: ['正在等待 KVM Lite 后台启动…', 'Waiting for KVM Lite…', '准备好后会自动连接', 'The window will connect automatically'],
+  session: ['请在这台电脑前登录后使用', 'Sign in at this PC to use KVM Lite', '回到本机登录后重试', 'Retry after returning to your local session'],
   rdp: ['远程桌面期间共享已暂停', 'Sharing is paused during Remote Desktop', '回到本机登录后自动恢复', 'It resumes automatically when you sign in at this PC again'],
-  exited: ['Oink 后台启动后意外退出', "Oink's background process quit unexpectedly", '这通常是偶发问题，请点「重试」。如果反复出现，请复制诊断信息发给我们', 'Click Retry. If this keeps happening, copy the diagnostic info and send it to us'],
-  identity: ['Oink 服务身份验证失败', 'Oink service identity verification failed', '请复制诊断信息发给我们', 'Copy the diagnostic info and send it to us'],
-  unknown: ['无法连接 Oink 后台', 'Unable to connect to the Oink background process', '请复制诊断信息发给我们', 'Copy the diagnostic info and send it to us'],
+  exited: ['KVM Lite 后台意外退出', 'KVM Lite quit unexpectedly', '请重试。如果问题持续，请查看本地日志', 'Retry or check the local logs'],
+  unknown: ['无法连接 KVM Lite 后台', 'KVM Lite is unavailable', '请检查本地日志并重新打开 KVM Lite', 'Check the local logs and reopen KVM Lite'],
 } as const;
 export function startupKind(raw: string): keyof typeof startupMessages {
   if (raw.startsWith('waiting:')) return 'waiting';
   if (raw === 'rdp') return raw;
-  for (const code of ['missing', 'disabled', 'stopped', 'session'] as const) {
+  for (const code of ['session'] as const) {
     if (raw.startsWith('startup_' + code + ':')) return code;
   }
   if (raw.startsWith('backend_exited:')) return 'exited';
-  if (raw.includes('identity verification failed')) return 'identity';
   return 'unknown';
 }

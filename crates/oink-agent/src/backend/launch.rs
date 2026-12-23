@@ -195,13 +195,7 @@ pub fn reopen_entry(entry: &Path, data_dir: &Path) -> std::io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(windows)]
-    {
-        let _ = entry;
-        oink_winsvc::backend::reopen(data_dir)?;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(target_os = "macos"))]
     {
         spawn_detached(
             Command::new(entry)

@@ -8,9 +8,7 @@ use std::process::Command;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-pub const SERVICE_ARG: &str = "--service";
-/// SYSTEM pre-login backend, created only by OinkInput on the logon desktop.
-pub const PRELOGIN_ARG: &str = "--prelogin";
+pub const SERVICE_ARG: &str = "--lite-backend";
 pub const STOP_SERVICE_ARG: &str = "--stop-service";
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Frontend API calls wait asynchronously while the broker retires the old
@@ -113,47 +111,6 @@ impl Startup {
 
     #[cfg(windows)]
     pub(crate) async fn wait_for_retry(&self, error: String) {
-        let reason = error
-            .split_once(':')
-            .and_then(|(code, _)| code.strip_prefix("startup_"));
-        if let Some(expected @ ("missing" | "stopped" | "disabled")) = reason {
-            let (wake, mut changes) = tokio::sync::watch::channel(());
-            // A missing registration needs a database subscription. For a live
-            // registration observe both status and start-type changes. Subscribe
-            // before querying so creation/start racing this setup is also seen.
-            let watch = oink_winsvc::backend::watch_startup(expected == "missing", move || {
-                wake.send_replace(());
-            });
-            // The old service might have been deleted during OpenService or
-            // subscription and recreated in the same state before our reread.
-            // Reopen in that case: a matching state does not imply a live watch.
-            let registration_disappeared = watch
-                .as_ref()
-                .err()
-                .is_some_and(|e| matches!(e.raw_os_error(), Some(1060 | 1072)));
-            loop {
-                if registration_disappeared
-                    || oink_winsvc::backend::startup_reason().is_ok_and(|current| current != expected)
-                {
-                    self.0.send_if_modified(|state| {
-                        if matches!(state, Phase::Finished(Err(old)) if old == &error) {
-                            *state = Phase::Starting;
-                            return true;
-                        }
-                        false
-                    });
-                    return;
-                }
-                if let Err(e) = &watch {
-                    tracing::warn!(%e, "SCM startup notification unavailable");
-                    break;
-                }
-                tokio::select! {
-                    _ = self.status_after(Some(error.clone())) => return,
-                    change = changes.changed() => if change.is_err() {break;},
-                }
-            }
-        }
         self.status_after(Some(error)).await;
     }
     pub(crate) async fn wait(&self) -> Result<(), String> {
@@ -200,12 +157,16 @@ pub fn dispatch_args() -> Option<ExitCode> {
         }
         #[cfg(windows)]
         SERVICE_ARG => {
+            if require_normal_user_ui().is_err() {
+                return Some(ExitCode::FAILURE);
+            }
             oink_agent::logs::init_service();
             Some(ExitCode::from(oink_agent::host::run_service()))
         }
-        // Logging starts inside: its roots are fixed only after the entry checks.
         #[cfg(windows)]
-        PRELOGIN_ARG => Some(ExitCode::from(oink_agent::prelogin::run())),
+        "--prelogin" | "--service" => Some(ExitCode::FAILURE),
+        #[cfg(windows)]
+        "--lite-self-test" => Some(ExitCode::from(oink_agent::backend::windows_self_test())),
         #[cfg(windows)]
         STOP_SERVICE_ARG => {
             oink_agent::logs::init();
@@ -226,23 +187,32 @@ pub fn dispatch_args() -> Option<ExitCode> {
     }
 }
 
-/// Startup only; a Windows UI requests the SYSTEM launch broker exactly once.
+/// The portable UI starts only its own executable with the interactive user token.
 #[cfg(windows)]
-pub fn start_once(api: &RemoteApi, waiting: impl FnMut(String)) -> Result<(), String> {
+pub fn start_once(api: &RemoteApi, _waiting: impl FnMut(String)) -> Result<(), String> {
     let mut seen_owner = false;
-    let launched = match oink_agent::instance::is_running(api.data_dir()) {
+    let mut launched = match oink_agent::instance::is_running(api.data_dir()) {
         Some(true) => {
             seen_owner = true;
             None
         }
-        Some(false) => Some(oink_winsvc::backend::start_observed(api.data_dir(), waiting).map_err(|e| e.to_string())?),
+        Some(false) => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            Some(
+                Command::new(exe)
+                    .arg(SERVICE_ARG)
+                    .env_remove(oink_autostart::LOGIN_LAUNCH_ENV)
+                    .spawn()
+                    .map_err(|e| format!("backend_exited:{e}"))?,
+            )
+        }
         None => return Err("backend_ownership_unavailable".into()),
     };
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if let Some(process) = &launched
+        if let Some(process) = &mut launched
             && let Some(code) = process
-                .exit_code()
+                .try_wait()
                 .map_err(|e| format!("backend exit query failed: {e}"))?
         {
             return Err(format!("backend_exited:{code}"));
@@ -282,8 +252,8 @@ fn validate_running_backend(_api: &RemoteApi) -> Result<(), String> {
     #[cfg(windows)]
     {
         use oink_agent::api::AgentApi;
-        if _api.status().map_err(|e| e.to_string())?.backend_uiaccess != Some(true) {
-            return Err("现有后台没有 UIAccess；请退出后通过 OinkInput 系统服务重新打开".into());
+        if _api.status().map_err(|e| e.to_string())?.backend_uiaccess != Some(false) {
+            return Err("无法确认后台处于普通桌面模式，请退出后重新打开 KVM Lite".into());
         }
     }
     Ok(())

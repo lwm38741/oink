@@ -2,7 +2,7 @@
 //!
 //! macOS: the LSUIElement backend owns input, overlays and the status item. One
 //! on-demand Tauri process owns both normal windows and the nonactivating panel.
-//! Windows: the SYSTEM service creates a user-session UIAccess backend; the
+//! Windows: KVM Lite runs the backend on the interactive user desktop. The
 //! normal-user Tauri process owns the tray and all WebViews. Neither platform
 //! automatically restarts a dead backend. UI loss never stops sharing.
 
@@ -20,8 +20,35 @@ use std::sync::Mutex;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod smoke;
+
+/// This fork is never a service image. Refuse protected installation paths,
+/// service accounts, session zero and UIAccess tokens.
+#[cfg(windows)]
+pub(crate) fn require_user_desktop() -> anyhow::Result<()> {
+    oink_winsvc::backend::require_interactive_ui()?;
+    anyhow::ensure!(
+        !oink_winsvc::client::service_installation()?,
+        "KVM Lite needs its own directory"
+    );
+    Ok(())
+}
+
+/// Exercise the real backend, named-pipe IPC and shutdown without installing
+/// hooks or starting LAN discovery. Also usable from a noninteractive CI job.
+#[cfg(windows)]
+pub fn windows_self_test() -> u8 {
+    run_main(|| {
+        let result = smoke::check_windows();
+        if let Err(e) = result {
+            eprintln!("KVM Lite self-test: {e:#}");
+            return 1;
+        }
+        0
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub mod startup_macos;
 static NODE: Mutex<Option<Node>> = Mutex::new(None);

@@ -33,7 +33,7 @@ impl StoragePaths {
     }
 
     pub fn windows(local_app_data: &Path) -> Self {
-        Self::isolated(local_app_data.join("Oink"))
+        Self::isolated(local_app_data.join("KVM Lite"))
     }
 
     pub fn isolated(data: PathBuf) -> Self {
@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(mac.cache, home.join("Library/Caches/io.github.lwm38741.kvmlite"));
         assert_eq!(mac.logs, home.join("Library/Logs/KVM Lite"));
         let win = StoragePaths::windows(Path::new("local"));
-        assert_eq!(win.data, Path::new("local/Oink"));
+        assert_eq!(win.data, Path::new("local/KVM Lite"));
         assert_eq!(win.cache, win.data.join("Cache"));
         assert_eq!(win.logs, win.data.join("Logs"));
     }

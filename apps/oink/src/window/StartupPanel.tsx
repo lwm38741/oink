@@ -1,9 +1,9 @@
+import { shell } from '../api/client';
 import { useEffect, useState } from 'react';
 import { Button, EmptyState, Icon, OinkProvider, Spinner, Toaster, toast } from 'oink-ui';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { startupKind, startupMessages } from '../i18n/problems';
 import { useLanguage } from '../i18n';
-import { shell } from '../api/client';
 import { transport } from '../api/transport';
 import { PauseGlyph } from '../devices/icons';
 import { version } from '../version';
@@ -21,14 +21,11 @@ export function StartupPanel({ raw }: { raw: string }) {
     return [`KVM Lite ${version}`, kind, raw, latest].join('\n');
   };
   const run = (action: () => Promise<unknown>) => void action().catch(() => toast.danger({title: zh ? '操作失败' : 'Action failed'}));
-  const retry = ['stopped','disabled','session','exited'].includes(kind);
-  const download = kind === 'missing';
+  const retry = ['session','exited'].includes(kind);
   return <div className="boot-wrap"><div className="boot-content">
     <EmptyState className="boot" data-tone={kind} icon={kind === 'waiting' ? <Spinner/> : kind === 'rdp' ? <PauseGlyph/> : <Icon name={kind === 'session' ? 'user' : 'alert'}/>}
       title={zh ? titleZh : titleEn} description={zh ? descZh : descEn} actions={<>
-        {download && <Button variant="accent" onClick={() => run(() => shell.openUrl('https://github.com/oinkvm/oink/releases/latest'))}><Icon name="download"/>{zh ? '下载安装包' : 'Download installer'}</Button>}
-        {retry && <Button variant={download ? undefined : 'accent'} onClick={() => run(() => transport.shell('startup_retry'))}>{zh ? '重试' : 'Retry'}</Button>}
-        {(kind === 'disabled' || kind === 'stopped') && <Button onClick={() => run(() => transport.shell('startup_open_services'))}>{zh ? '打开「服务」' : 'Open Services'}</Button>}
+        {retry && <Button variant="accent" onClick={() => run(() => transport.shell('startup_retry'))}>{zh ? '重试' : 'Retry'}</Button>}
       </>}/>
     <div className="boot__tools">
       <Button size="sm" variant="ghost" onClick={() => run(async () => { await navigator.clipboard.writeText(await diagnostic()); toast.success({title:zh ? '诊断信息已复制' : 'Diagnostic info copied'}); })}><Icon name="copy"/>{zh ? '复制诊断信息' : 'Copy diagnostic info'}</Button>

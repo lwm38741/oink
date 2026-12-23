@@ -69,7 +69,7 @@ pub fn reopen(data_dir: &Path) -> anyhow::Result<()> {
     let executable = std::env::current_exe()?;
     let parent = executable.parent().ok_or_else(|| anyhow::anyhow!("找不到应用目录"))?;
     let entry = parent.join(if cfg!(windows) {
-        "oink.exe"
+        "KVM-Lite.exe"
     } else {
         super::MAC_BACKEND_EXECUTABLE
     });

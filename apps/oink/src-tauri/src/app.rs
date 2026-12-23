@@ -23,52 +23,11 @@ fn startup_retry(_state: State<'_, Backend>) {
 }
 #[tauri::command]
 fn startup_details() -> String {
-    #[cfg(windows)]
-    {
-        format!(
-            "{}\nUser logs: {}\nService logs: {}",
-            oink_winsvc::backend::startup_details().unwrap_or_else(|e| e.to_string()),
-            oink_foundation::paths::log_dir().display(),
-            oink_winsvc::backend::service_log_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|e| e.to_string())
-        )
-    }
-    #[cfg(not(windows))]
-    String::new()
+    format!("KVM Lite — user logs: {}", oink_foundation::paths::log_dir().display())
 }
 #[tauri::command]
 async fn startup_open_logs() -> Result<(), crate::commands::ShellError> {
-    let user = crate::commands::open_folder(oink_foundation::paths::log_dir()).await;
-    #[cfg(windows)]
-    {
-        let path =
-            oink_winsvc::backend::service_log_dir().map_err(|_| crate::commands::ShellError::OpenFolderFailed)?;
-        if path.is_dir() {
-            crate::commands::open_folder(path).await?;
-        }
-    }
-    user
-}
-#[tauri::command]
-fn startup_open_services() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStringExt;
-        let mut buffer = [0u16; 32768];
-        // SAFETY: caller-owned writable UTF-16 buffer, length checked below.
-        let length =
-            unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buffer)) } as usize;
-        if length == 0 || length >= buffer.len() {
-            return Err("Windows system directory unavailable".into());
-        }
-        let dir = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
-        std::process::Command::new(dir.join("mmc.exe"))
-            .arg(dir.join("services.msc"))
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    crate::commands::open_folder(oink_foundation::paths::log_dir()).await
 }
 
 #[tauri::command]
@@ -242,7 +201,7 @@ pub fn run() {
             _ui_lock: ui_lock,
         })
         .invoke_handler(tauri::generate_handler![
-            boot_info, startup_status, startup_retry, startup_details, startup_open_logs, startup_open_services,
+            boot_info, startup_status, startup_retry, startup_details, startup_open_logs,
             frontend_error,
             frontend_notice,
             api_call,

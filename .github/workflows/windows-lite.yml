@@ -50,3 +50,15 @@ jobs:
           path: target/release/oink.exe
           if-no-files-found: error
           retention-days: 7
+      - name: Test isolated user backend
+        if: inputs.mode == 'build'
+        timeout-minutes: 2
+        run: |
+          $process = Start-Process -FilePath "$PWD\target\release\oink.exe" -ArgumentList '--lite-self-test' -PassThru
+          try {
+            if (-not $process.WaitForExit(45000)) { throw "Backend self-test timed out" }
+            if ($process.ExitCode -ne 0) { throw "Backend self-test failed ($($process.ExitCode))" }
+          } finally {
+            if (-not $process.HasExited) { $process.Kill($true) }
+            $process.Dispose()
+          }

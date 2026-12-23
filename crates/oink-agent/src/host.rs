@@ -1,6 +1,6 @@
 //! Owns the Tokio runtime, sharing Node, process lock and local IPC listener.
 //! The Mac application host keeps these independent of its UI helper. On
-//! Windows the SYSTEM launch broker creates the user-session `oink --service`
+//! Windows the portable UI launches its own user-session `--lite-backend`
 //! backend; the normal-user tray is an IPC client. Shutdown ends subscriptions
 //! before releasing native resources and process ownership.
 
@@ -145,7 +145,7 @@ impl AgentHost {
         Ok(host)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn start_launch_smoke_locked(net: NetworkConfig, lock: InstanceLock) -> anyhow::Result<Self> {
         let opts = crate::backend::smoke::options(net)?;
         let rt = runtime()?;
@@ -366,27 +366,13 @@ impl Drop for AgentHost {
 /// 服务进程的退出码：已有服务进程在同一数据目录上运行（本进程什么也没做就退出）。
 pub const EXIT_ALREADY_RUNNING: u8 = 3;
 
-/// 独立服务进程的入口（Windows 上 `oink.exe --service`）：没有窗口，运行到经 IPC 收到 `stop`。
+/// 独立服务进程的入口（Windows 上 `KVM-Lite.exe --lite-backend`）：没有窗口，运行到经 IPC 收到 `stop`。
 /// 返回进程退出码。调用前先初始化日志（`logs::init_service`）。
 pub fn run_service() -> u8 {
     #[cfg(windows)]
-    match oink_winsvc::backend::uiaccess() {
-        Ok(true) => {}
-        Ok(false) => {
-            return match std::env::current_dir()
-                .and_then(|cwd| oink_winsvc::backend::start_in(&oink_foundation::paths::data_dir(), &cwd))
-            {
-                Ok(_) => 0,
-                Err(error) => {
-                    tracing::error!(%error, "OinkInput UIAccess backend launch failed");
-                    1
-                }
-            };
-        }
-        Err(error) => {
-            tracing::error!(%error, "cannot query backend UIAccess");
-            return 1;
-        }
+    if let Err(error) = crate::backend::require_user_desktop() {
+        tracing::error!(%error, "KVM Lite requires an interactive user desktop");
+        return 1;
     }
     let result = crate::backend::run_main(|| -> anyhow::Result<()> {
         let lifetime = crate::backend::launch::lifetime();

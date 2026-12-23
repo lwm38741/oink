@@ -11,9 +11,13 @@ use oink_input::{
     CaptureMode, EventHandler, FeelProfile, InjectEvent, InputBackend, InputError, InputPermissions, PermissionState,
 };
 
+#[cfg(target_os = "macos")]
 pub(super) fn network() -> anyhow::Result<oink_network::NetworkConfig> {
     let home = std::env::var_os("OINK_HOME").ok_or_else(|| anyhow::anyhow!("launch smoke requires OINK_HOME"))?;
-    let home = Path::new(&home);
+    private_network(Path::new(&home))
+}
+
+fn private_network(home: &Path) -> anyhow::Result<oink_network::NetworkConfig> {
     anyhow::ensure!(
         home.is_absolute() && home.is_dir(),
         "launch smoke requires an absolute, empty OINK_HOME directory"
@@ -36,16 +40,42 @@ pub(super) fn network() -> anyhow::Result<oink_network::NetworkConfig> {
 }
 
 pub(crate) fn options(net: oink_network::NetworkConfig) -> anyhow::Result<crate::node::NodeOptions> {
+    #[cfg(target_os = "macos")]
     let display = oink_display::platform_backend()?;
+    #[cfg(target_os = "macos")]
+    let (displays, display_backend) = (display.displays()?, Some(Arc::from(display)));
+    #[cfg(windows)]
+    let (displays, display_backend) = (Vec::new(), None);
     Ok(crate::node::NodeOptions {
         net,
         input: Arc::new(NoDesktopInput::default()),
-        displays: display.displays()?,
-        display_backend: Some(Arc::from(display)),
+        displays,
+        display_backend,
         mode_switch_in_callback: true,
         capture_reports_key_repeat: true,
-        native_surfaces: true,
+        native_surfaces: cfg!(target_os = "macos"),
     })
+}
+
+#[cfg(windows)]
+pub(super) fn check_windows() -> anyhow::Result<()> {
+    use crate::{api::AgentApi, host::AgentHost, remote::RemoteApi};
+    use oink_foundation::paths::StoragePaths;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let net = private_network(dir)?;
+    StoragePaths::set_process_roots(StoragePaths::isolated(dir.to_owned()))?;
+    let host = AgentHost::start_launch_smoke_locked(net, crate::instance::acquire(dir)?)?;
+    let result = (|| -> anyhow::Result<()> {
+        let remote = RemoteApi::new(dir);
+        let info = remote.hello_with_timeout(std::time::Duration::from_secs(5))?;
+        anyhow::ensure!(info.pid == std::process::id(), "wrong IPC owner");
+        remote.input_settings()?;
+        remote.device_cards()?;
+        Ok(())
+    })();
+    host.shutdown();
+    result
 }
 
 #[derive(Default)]
