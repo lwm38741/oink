@@ -1,0 +1,13 @@
+KVM Lite / Windows x64
+基于 Oink v0.3.7 的独立修改版，未使用原厂代码签名。
+源码 https://github.com/lwm38741/oink/tree/lite-v0.3.7
+
+1. 在原版 Oink 托盘菜单选择退出。不要停止或卸载系统服务。
+2. 完整解压到独立目录，例如 D:\Apps\KVM-Lite。保持 KVM-Lite.exe 文件名，使用普通用户双击运行。请勿覆盖原版 Oink 目录。
+3. 需要 Microsoft Edge WebView2 Runtime。若 Windows 询问网络访问权限，只允许信任的局域网。找不到对方时，可从设备列表手动添加。
+4. 与 Mac 端 KVM Lite 重新配对。在 Mac 端设置 → 键鼠 → Windows 按键映射中调整键位。请分开验证左右 Command、Option、Control 和两种 Delete。
+5. 从托盘退出才会停止共享。需要回退时，先关闭精简版开机启动并退出，再打开原版。移动文件前也请先关闭开机启动。
+
+此包运行在当前用户的桌面，数据保存在 %LOCALAPPDATA%\KVM Lite。应用不会安装系统服务、凭据提供程序或系统级更新器。
+不支持登录前、锁屏和 UAC 安全桌面控制。管理员窗口可能无法接收输入。普通桌面的键鼠、系统音频与麦克风仍受系统权限和设备条件限制。
+诊断自检可运行 KVM-Lite.exe --lite-self-test，退出码 0 表示临时后端、IPC 和配置读取通过。自检不启动真实键鼠共享。

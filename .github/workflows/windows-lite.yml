@@ -43,18 +43,27 @@ jobs:
         if: inputs.mode == 'build'
         timeout-minutes: 15
         run: cargo build --locked --release -p oink-ui --features custom-protocol --bin oink --message-format short
+      - name: Package KVM Lite
+        if: inputs.mode == 'build'
+        timeout-minutes: 2
+        run: |
+          python packaging/windows/bundle-lite.py target/release/oink.exe target/portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive target/portable/KVM-Lite-Windows-x64.zip -DestinationPath target/check
+          node build-support/check-notices.mjs target/check/KVM-Lite
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: inputs.mode == 'build'
         with:
           name: KVM-Lite-Windows-x64
-          path: target/release/oink.exe
+          path: target/portable/KVM-Lite-Windows-x64.zip
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
       - name: Test isolated user backend
         if: inputs.mode == 'build'
         timeout-minutes: 2
         run: |
-          $process = Start-Process -FilePath "$PWD\target\release\oink.exe" -ArgumentList '--lite-self-test' -PassThru
+          $process = Start-Process -FilePath "$PWD\target\check\KVM-Lite\KVM-Lite.exe" -ArgumentList '--lite-self-test' -PassThru
           try {
             if (-not $process.WaitForExit(45000)) { throw "Backend self-test timed out" }
             if ($process.ExitCode -ne 0) { throw "Backend self-test failed ($($process.ExitCode))" }

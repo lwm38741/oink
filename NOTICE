@@ -1,7 +1,7 @@
-KVM Lite for Apple silicon — independent modified build, 2026-12-23.
+KVM Lite for Apple silicon and Windows x64 — independent modified build, 2026-12-23.
 Source: https://github.com/lwm38741/oink/tree/lite-v0.3.7
 Changes to Oink v0.3.7 include a compact GUI, keyboard translation, removal of
-file sharing and diagnostics, and an independent macOS package. The original
+file sharing and diagnostics, and independent desktop packages. The original
 authors do not maintain this fork. Upstream notices and license inventory follow.
 
 Oink — Oink Is Not only a KVM
