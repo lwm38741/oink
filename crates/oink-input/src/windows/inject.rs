@@ -513,6 +513,39 @@ mod tests {
         }
     }
 
+    /// Verify the exact Windows INPUT fields without sending a desktop event.
+    #[test]
+    fn lite_mac_table_builds_paired_windows_scan_codes() {
+        use oink_foundation::{DeviceId, input_transform::InputTransform};
+        let profile = InputTransform::local_initial("macos");
+        let mapping = profile.resolve_ref(DeviceId([7; 32]), "windows").keyboard;
+        for (hid, scan, extended) in [
+            (0xe3, 0x1d, false), // left Command -> left Ctrl
+            (0xe7, 0x1d, true),  // right Command -> right Ctrl
+            (0xe2, 0x5b, true),  // left Option -> left Win
+            (0xe6, 0x5c, true),  // right Option -> right Win
+            (0xe0, 0x38, false), // left Control -> left Alt
+            (0xe4, 0x38, true),  // right Control -> right Alt
+            (0xe1, 0x2a, false),
+            (0xe5, 0x36, false),
+            (0x2a, 0x0e, false), // Backspace
+            (0x4c, 0x53, true),  // forward Delete
+        ] {
+            let target = mapping.map(KeyCode::keyboard(hid));
+            for down in [true, false] {
+                let event = key(target, down).unwrap();
+                assert_eq!(event.r#type, INPUT_KEYBOARD);
+                // SAFETY: key initialized the keyboard member and the discriminator was checked.
+                let native = unsafe { event.Anonymous.ki };
+                assert_eq!(native.wScan, scan, "HID {hid:x}");
+                assert_eq!(native.wVk.0, 0);
+                assert!(native.dwFlags.contains(KEYEVENTF_SCANCODE));
+                assert_eq!(native.dwFlags.contains(KEYEVENTF_EXTENDEDKEY), extended);
+                assert_eq!(native.dwFlags.contains(KEYEVENTF_KEYUP), !down);
+            }
+        }
+    }
+
     #[test]
     fn keys() {
         let ki = |i: INPUT| {

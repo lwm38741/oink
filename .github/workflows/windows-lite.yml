@@ -5,7 +5,7 @@ on:
       mode:
         description: Build or check the Windows x64 desktop client
         type: choice
-        options: [build, check]
+        options: [build, check, input-tests]
         default: build
 permissions:
   contents: read
@@ -34,7 +34,16 @@ jobs:
           cache-on-failure: true
           shared-key: windows-x64-lite
       - run: npm ci
+        if: inputs.mode != 'input-tests'
       - run: npm run build -w apps/oink
+        if: inputs.mode != 'input-tests'
+      - name: Test Windows scan codes and routing
+        if: inputs.mode == 'input-tests'
+        timeout-minutes: 15
+        run: |
+          cargo test --locked --lib -p oink-input -- windows::inject::tests:: --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --lib -p oink-routing -p oink-foundation -- --test-threads=2
       - name: Check Windows targets
         if: inputs.mode == 'check'
         timeout-minutes: 15
