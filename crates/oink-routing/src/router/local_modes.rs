@@ -194,7 +194,7 @@ impl Router {
             self.cancel_source_scroll();
             // A phased gesture must not become a new gesture on another target.
             self.cancel_local_gesture();
-            if (self.holder != self.me() || self.gap.is_some()) && !self.fully_paused {
+            if self.holder != self.me() && !self.fully_paused {
                 if mouse == InputMode::Local {
                     // The group pointer has no position on this machine. Restore
                     // the last local position, rather than its hidden park point,

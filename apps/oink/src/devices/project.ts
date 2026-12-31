@@ -28,11 +28,6 @@ export function presentCards(view: DeviceCardsView | null, intents: CardIntent[]
             screen: s?.screen.icon === 'fault' ? 'fault' : s?.screen.configuredMode === null || !s ? 'unknown' : s.screen.configuredMode === 'local' ? 'disabled' : 'shared',
             mouse: icon(s?.mouse) as Device['mouse'], keyboard: icon(s?.keyboard) as Device['keyboard'],
             speaker: { activity:s?.speaker.activity, configuredMode:s?.speaker.configuredMode, canMakeExit:s?.speaker.makeExitAction.kind==='invoke', waitingForExit, exitUnknown, selectedExitUnavailable:s?.speaker.activity==='waiting_for_exit' && !!s.speaker.receiverDevice, volumeKnown: exit ? exit.volumePercent !== null : forwarding !== null && forwarding !== undefined, mutedKnown: exit ? exit.muted !== null : forwarding !== null && forwarding !== undefined, canSetVolume: exit ? exit.canSet : !!s?.speaker.forwardingControlsToken, mode: icon(s?.speaker) as Device['speaker']['mode'], volume: exit?.volumePercent ?? forwarding?.volumePercent ?? 0, muted: exit?.muted ?? forwarding?.muted ?? false, localOutput: localOutput && { volume: localOutput.volumePercent, muted: localOutput.muted } },
-            microphone: s?.microphone && { mode:s.microphone.mode, permissionGranted:s.microphone.permissionGranted,
-                captureActive:s.microphone.captureActive, consumerActive:s.microphone.consumerActive,
-                receivingActive:s.microphone.receivingActive, fault:s.microphone.fault,
-                virtualReady:s.microphone.virtualReady, waitingForSource:s.microphone.mode==='idle'||s.microphone.sourceDevice===null, volume:s.microphone.forwarding?.volumePercent ?? 100,
-                muted:s.microphone.forwarding?.muted ?? false, canSetVolume:!!s.microphone.controlsToken },
             inputPermissionMissing: (card.isSelf && permissions.some(p=>p.kind==='input_monitoring' && ['NotGranted','NotDetermined','Denied'].includes(p.state)))
                 || [s?.mouse.fault?.code,s?.keyboard.fault?.code].some(code=>code==='permission_required'||code==='permission_denied'),
             gameMode: s?.game.preference ?? null, gameActive:s?.game.active ?? null, gameDetected: s?.game.detected ?? undefined,
@@ -86,18 +81,12 @@ export function presentControls(view:DeviceCardsView|null,targets:ReadonlyMap<st
         } else if(action.kind==='speakerVolume') {
             d.speaker={...d.speaker,volume:action.volume,muted:action.muted,
                 ...(d.speaker.mode==='exit'?{localOutput:{volume:action.volume,muted:action.muted}}:{})};
-        } else if(action.kind==='microphone'&&d.microphone) {
-            d.microphone={...d.microphone,mode:action.mode,...(action.mode==='receiver'?{muted:false}:action.mode==='source'?{canSetVolume:true}:{})};
-        } else if(action.kind==='microphoneVolume'&&d.microphone) {
-            d.microphone={...d.microphone,volume:action.volume,muted:action.muted};
         }
     }
     // A group role has one prospective owner, even while old reports arrive.
     for(const [id,actions] of targets)for(const action of actions) {
         if(action.kind==='speaker'&&action.mode==='exit')for(const d of devices)
             if(d.id!==id&&(d.speaker.configuredMode==='receiver'||d.speaker.mode==='exit'))d.speaker={...d.speaker,mode:'unused',configuredMode:'unused'};
-        if(action.kind==='microphone'&&action.mode==='source')for(const d of devices)
-            if(d.id!==id&&d.microphone?.mode==='source')d.microphone={...d.microphone,mode:d.microphone.virtualReady?'receiver':'unavailable'};
         if(action.kind==='card'&&action.resource==='screen'&&action.desired==='locked')for(const d of devices)
             if(d.id!==id&&d.cursor==='locked')d.cursor='remote';
     }
@@ -111,8 +100,6 @@ export function resourceAction(card: DeviceCard, resource: string, desired: stri
         return null;
     const a = s.actions;
     switch (resource) {
-        case 'microphone': return desired === 'shared' ? s.microphone?.shareAction : s.microphone?.localAction;
-        case 'microphone_receive': return s.microphone?.receiveAction;
         case 'game': return s.game.actions[desired as 'auto' | 'on' | 'off'];
         case 'screen': return desired === 'shared' ? a.screenShared : a.screenLocal;
         case 'mouse': return desired === 'disabled' ? a.mouseDisabled : desired === 'shared' ? a.mouseShared : a.mouseLocal;

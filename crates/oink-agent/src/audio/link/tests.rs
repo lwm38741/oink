@@ -1708,7 +1708,7 @@ async fn sleeping_opus_remote_exit() -> Running {
 // seconds depend on OS timer granularity, network scheduling and other tests.
 async fn queued_sleeping_opus_remote_exit() -> Running {
     use crate::streams::audio::{ForwardFrom, ForwardTo};
-    use oink_network::link::{QueueSpec, testing::partitioned_datagram_pair};
+    use oink_network::link::{QueueSpec, testing::realtime_datagram_pair};
 
     let mut running = prepared_opus_remote_exit().await;
     let outgoing = running.owners[0].streams.forward_table();
@@ -1720,11 +1720,11 @@ async fn queued_sleeping_opus_remote_exit() -> Running {
     let to = &to.to[0];
     let from = &from.from[0];
     let stream = from.packets.follows();
-    let (tx, [rx, _]) = partitioned_datagram_pair(
+    let (tx, rx) = realtime_datagram_pair(
         stream.link,
         stream.tag,
         QueueSpec::datagram(stream.tag.kind),
-        [[0x0604, 0x0606], [0x0618, 0x0619]],
+        [0x0604, 0x0606],
     );
     outgoing.publish(ForwardTable {
         to: vec![ForwardTo {
@@ -2206,7 +2206,6 @@ fn speaker_card(
         screen_shared: vec![],
         focus: FocusObservation::default(),
         exit_baseline,
-        microphone_resolution: Default::default(),
         local_exit_selection_ready: true,
         selected_exit: None,
         exit_claim: None,
@@ -2463,118 +2462,6 @@ async fn permission_revocation_retires_active_capture_without_changing_playback_
 }
 
 #[tokio::test]
-async fn exit_driver_operation_retains_source_offer_received_during_maintenance() {
-    let mut running = Running::start(false).await;
-    let source = running.owners[0].links.id();
-    let old = running.owners[0].source_session.prepared().unwrap().clone();
-    let settings = running.owners[0].settings.clone();
-    let claim = running.owners[0].resolution;
-    running.owners[1].service_generation = Some(1);
-    lock(&running.platforms[1].0).service_generation = Some(1);
-    let active = Arc::new(AtomicBool::new(true));
-    running.owners[1].prepare_driver_change(active.clone()).unwrap();
-    let native_events = lock(&running.platforms[1].0).events.clone();
-    let native_opens = lock(&running.platforms[1].0).opened_outputs.len();
-    // An idle WASAPI source can reopen while the exit's driver installer owns
-    // its audio guard. M0 stays live and delivers the replacement offer once.
-    let deadline = Instant::now() + Duration::from_secs(11);
-    running.owners[0].tick_source_at(deadline);
-    assert!(running.owners[0].capture.is_none());
-    running
-        .until(|r| {
-            r.owners[0].source_session.offer().is_some_and(|offer| {
-                offer.source_route_generation().ok() != old.session().source_route_generation().ok()
-            }) && r.owners[0].source_session.prepared().is_none()
-        })
-        .await;
-    let pending = running.owners[0].source_session.offer().unwrap().clone();
-    // Observe reliable delivery at the maintenance owner before releasing it.
-    running
-        .until(|r| r.owners[1].offers.get(&source) == Some(&pending))
-        .await;
-    let mut stale = pending.clone();
-    stale
-        .edit(|raw| {
-            raw.insert(2, old.session().source_route_generation().unwrap().write());
-        })
-        .unwrap();
-    running.owners[1].message(source, Message::AudioSourceRouteOffer(stale));
-    let mut wrong_boot = pending.clone();
-    wrong_boot
-        .edit(|raw| {
-            let RawValue::Map(source) = raw.get_mut(&1).unwrap() else {
-                unreachable!()
-            };
-            source.insert(2, FixedBytes([99; 16]).write());
-        })
-        .unwrap();
-    running.owners[1].message(source, Message::AudioSourceRouteOffer(wrong_boot));
-    assert_eq!(running.owners[1].offers.get(&source), Some(&pending));
-    assert!(running.owners[1].playback.is_none());
-    assert!(running.owners[1].capture.is_none());
-    assert!(running.owners[1].receive_sessions.is_empty());
-    assert_eq!(lock(&running.platforms[1].0).events, native_events);
-    assert_eq!(lock(&running.platforms[1].0).opened_outputs.len(), native_opens);
-    // The installer also restarts the OS audio service before releasing IO.
-    lock(&running.platforms[1].0).service_generation = Some(2);
-    active.store(false, Ordering::Release);
-    running.until(Running::prepared_route_ready).await;
-    assert_ne!(running.owners[0].source_session.prepared().unwrap(), &old);
-    assert_eq!(running.owners[0].settings, settings);
-    assert_eq!(running.owners[0].resolution, claim);
-    let sent = running.owners[0].sent.load(Ordering::Relaxed);
-    running.supply(0, 0.2);
-    assert!(running.owners[0].sent.load(Ordering::Relaxed) > sent);
-    running.stop().await;
-}
-
-#[tokio::test]
-async fn driver_operation_retires_mute_before_installer_and_holds_until_worker_exits() {
-    let mut running = Running::start(false).await;
-    let before = running.owners[0].settings.clone();
-    let active = Arc::new(AtomicBool::new(true));
-    running.owners[0].prepare_driver_change(active.clone()).unwrap();
-    assert!(running.owners[0].capture.is_none());
-    assert!(
-        lock(&running.platforms[0].0).events.contains(&"restore"),
-        "installer may run only after capture/mute restoration"
-    );
-    assert!(running.owners[0].receivers.is_empty());
-    for _ in 0..3 {
-        running.owners[0].tick();
-    }
-    assert!(
-        running.owners[0].capture.is_none(),
-        "UAC wait must not reacquire a lease"
-    );
-    // Success, cancellation and failed installation all release the worker's
-    // guard and reconcile the same route without changing user preferences.
-    active.store(false, Ordering::Release);
-    running.until(Running::prepared_route_ready).await;
-    assert_eq!(running.owners[0].settings, before);
-    assert!(running.owners[0].mute_cleanup_error.is_none());
-    running.stop().await;
-}
-
-#[tokio::test]
-async fn driver_operation_refuses_unconfirmed_mute_cleanup_and_cancelled_admission() {
-    let mut running = Running::start(false).await;
-    let cancelled = Arc::new(AtomicBool::new(false));
-    assert!(running.owners[0].prepare_driver_change(cancelled).is_err());
-    assert!(running.owners[0].capture.is_some());
-    lock(&running.platforms[0].0).cleanup_error = Some("mute restore failed".into());
-    let active = Arc::new(AtomicBool::new(true));
-    assert!(running.owners[0].prepare_driver_change(active.clone()).is_err());
-    assert!(running.owners[0].capture.is_none());
-    assert!(
-        running.owners[0].mute_cleanup_error.is_some(),
-        "a real restore failure must still block the installer"
-    );
-    active.store(false, Ordering::Release);
-    running.stop().await;
-}
-
-#[tokio::test]
 async fn manual_update_interrupts_open_silent_audio_and_abort_restores_preferences() {
     let mut running = Running::start(false).await;
     assert!(running.owners[0].capture.is_some());
@@ -2787,10 +2674,8 @@ async fn unchanged_audio_maintenance_does_not_replace_realtime_routes() {
     let mut r = Running::start(false).await;
     let streams = &mut r.owners[0].streams;
     let forward = streams.forward_table();
-    let microphone = streams.microphone_table();
     streams.set_forwarding(true, 1.0);
     let initial = forward.load();
-    let initial_microphone = microphone.load();
     assert!(!initial.to.is_empty());
     for _ in 0..100 {
         streams.poll(Instant::now());
@@ -2799,7 +2684,6 @@ async fn unchanged_audio_maintenance_does_not_replace_realtime_routes() {
             Arc::ptr_eq(&initial, &forward.load()),
             "unchanged maintenance republished the RT table"
         );
-        assert!(Arc::ptr_eq(&initial_microphone, &microphone.load()));
     }
     streams.set_forwarding(true, 0.5);
     assert_eq!(forward.load().to[0].gain, 0.5, "gain changes publish synchronously");
@@ -2834,144 +2718,6 @@ async fn silent_audio_control_sleeps_but_onset_is_sent_without_a_control_tick() 
     );
     assert!(!r.owners[0].encoded.as_ref().unwrap().sleeping());
     assert_eq!(r.owners[0].maintenance_deadline(now), now + Duration::from_millis(20));
-    r.stop().await;
-}
-
-#[tokio::test]
-async fn microphone_receive_without_source_is_a_durable_owner_preference() {
-    let mut running = Running::new().await;
-    let owner = &mut running.owners[0];
-    let option = dto::LocalOption::MicrophoneReceiveMuted;
-    for muted in [false, true] {
-        let revision = lock(&owner.store).owner().revision(option).unwrap();
-        let applied = owner
-            .set_option(
-                &boot(owner.links.boot()),
-                owner.group.applied().group,
-                option,
-                revision,
-                muted.write(),
-            )
-            .unwrap();
-        assert!(matches!(
-            applied.outcome,
-            dto::ControlOutcome::Applied | dto::ControlOutcome::NoChange
-        ));
-        assert!(applied.persisted);
-        assert!(owner.microphone.resolution.owner().is_none());
-        assert_eq!(
-            lock(&owner.store).owner().item(option).unwrap().value().unwrap(),
-            muted.write()
-        );
-    }
-    running.stop().await;
-}
-
-#[tokio::test]
-async fn silenced_microphone_source_sleeps_its_receiver_until_a_continued_encoder_wakes_it() {
-    use oink_audio::media::Kind;
-    const STREAM: u64 = 9;
-    let mut r = Running::start(false).await;
-    let (source, receiver) = (r.owners[0].links.id(), r.owners[1].links.id());
-    r.owners[0]
-        .streams
-        .admit_microphone_source(receiver, STREAM, StreamFormat::Opus5ms);
-    r.owners[1]
-        .streams
-        .admit_microphone_receiver(source, STREAM, StreamFormat::Opus5ms);
-    let reader = crate::streams::audio::MediaReader::new_kind(
-        r.owners[1].streams.microphone_table(),
-        source,
-        None,
-        Kind::Microphone,
-    );
-    let late = || Instant::now() + Duration::from_secs(60);
-    assert!(
-        reader.health_error(late()).is_some(),
-        "silence without Sleep is lost media"
-    );
-    // Capture closed by mute/zero volume after encoder bursts up to 2.
-    r.owners[0]
-        .streams
-        .report_closed_source(Kind::Microphone, 3, Instant::now());
-    let mut received = None;
-    let mut state = None;
-    let delivered = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            received = received.or(reader.read().1);
-            while let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(1), r.fixture.port(1).next()).await {
-                match event {
-                    ModuleEvent::Inbound(stream) => r.owners[1].streams.inbound(stream),
-                    ModuleEvent::InboundLow(op) => r.owners[1].streams.inbound_low(*op),
-                    _ => {}
-                }
-            }
-            for (peer, message) in r.owners[1].streams.poll(Instant::now()) {
-                if let (true, Message::AudioMediaState(media)) = (peer == source, message) {
-                    state = Some(media);
-                }
-            }
-            if state.is_some() && reader.bursts.generation() == 3 {
-                break;
-            }
-        }
-    })
-    .await;
-    assert!(
-        delivered.is_ok(),
-        "closed-source Sleep and its reliable state reach the receiver"
-    );
-    let state = state.unwrap();
-    assert_eq!((state.burst(), state.sleeping()), (Ok(3), Ok(true)));
-    reader.observe_media(&state, Instant::now());
-    assert!(received.is_none(), "a silenced source sends no media");
-    assert!(
-        reader.bursts.asleep(Instant::now()),
-        "the sink drains instead of concealing"
-    );
-    assert_eq!(
-        reader.health_error(late()),
-        None,
-        "a silenced source is not a lost source"
-    );
-
-    // Unmute: the next encoder continues above the announced Sleep.
-    let (mut encoder, encoded) = oink_audio::source::channel(StreamFormat::Opus5ms.config(), 100, false).unwrap();
-    encoded.continue_after(3);
-    encoded.set_packet_writer(crate::streams::audio::ForwardTable::source_writer_kind(
-        r.owners[0].streams.microphone_table(),
-        Instant::now(),
-        Kind::Microphone,
-    ));
-    let woke = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let now = Instant::now();
-            encoder.supply(
-                &vec![0.2; encoder.config().frame_samples()],
-                oink_audio::source::Stamp {
-                    first_sample_at: None,
-                    callback_at: Some(now),
-                    delivered_at: now,
-                    source_frame_position: None,
-                    discontinuity: false,
-                },
-            );
-            while let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(1), r.fixture.port(1).next()).await {
-                match event {
-                    ModuleEvent::Inbound(stream) => r.owners[1].streams.inbound(stream),
-                    ModuleEvent::InboundLow(op) => r.owners[1].streams.inbound_low(*op),
-                    _ => {}
-                }
-            }
-            if let Some(packet) = reader.read().1 {
-                break packet;
-            }
-        }
-    })
-    .await
-    .expect("resumed media reaches the receiver");
-    assert_eq!(woke.burst, 4);
-    assert!(!reader.bursts.asleep(Instant::now()));
     r.stop().await;
 }
 

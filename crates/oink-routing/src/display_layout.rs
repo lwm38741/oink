@@ -5,10 +5,6 @@
 //! - [`LayoutModel`]：路由持有的布局数据——各设备的显示器、用户编辑过的布局、在线设备集合，
 //!   任何一项变化后重新编译出 [`TopologyLayout`]（配置模块发布给路由）。
 //!
-//! Layout rules:
-//! - **离线设备的屏幕视为不存在**：编译时只保留在线设备（含本机）的屏幕，A | X | B 横排、X 离线时
-//!   指针从 A 直接进入 B；X 重新连上后恢复 A → X → B。布局数据里仍保留 X 的位置。
-//! - **桥接不设阈值**、**不做角落穿越**：由 `oink_display::layout` 的规则保证。
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,7 +15,7 @@ use oink_display::layout::{self as dl, Layout, Topology};
 use oink_foundation::display::DisplayInfo;
 use oink_foundation::{DeviceId, Point};
 
-use crate::layout::{LayoutQuery, ScreenId, ScreenPos, StepResult};
+use crate::layout::{LayoutQuery, ScreenId, ScreenPos};
 
 fn to_dl_id(id: &ScreenId) -> dl::ScreenId {
     dl::ScreenId::new(id.device, id.display.clone())
@@ -34,10 +30,6 @@ fn to_dl_pos(p: &ScreenPos) -> dl::ScreenPos {
         screen: to_dl_id(&p.screen),
         local: p.local,
     }
-}
-
-fn from_dl_pos(p: dl::ScreenPos) -> ScreenPos {
-    ScreenPos::new(from_dl_id(p.screen), p.local)
 }
 
 /// [`Topology`] 的 [`LayoutQuery`] 适配。
@@ -140,19 +132,6 @@ impl LayoutQuery for TopologyLayout {
                     .map(|s| ScreenPos::new(from_dl_id(s.id.clone()), s.local.center()))
             })
     }
-    fn first_portal(&self, from: &ScreenPos, delta: (f64, f64)) -> Option<oink_display::layout::PortalExit> {
-        self.topo
-            .first_portal_filtered(&to_dl_pos(from), delta, |d| self.online(d))
-    }
-    fn first_portal_from_source(
-        &self,
-        from: &ScreenPos,
-        delta: (f64, f64),
-        source: DeviceId,
-    ) -> Option<dl::PortalExit> {
-        self.topo
-            .first_portal_from_source_filtered(&to_dl_pos(from), delta, Some(source), |d| self.online(d))
-    }
     fn remote_pointer_gain(&self, screen: &ScreenId, source: DeviceId) -> f64 {
         if source == screen.device {
             1.0
@@ -160,11 +139,7 @@ impl LayoutQuery for TopologyLayout {
             self.topo.screen(&to_dl_id(screen)).map_or(1.0, |s| s.remote_gain)
         }
     }
-    fn first_portal_native(&self, from: &ScreenPos, delta: (f64, f64)) -> Option<oink_display::layout::PortalExit> {
-        self.topo
-            .first_portal_native_filtered(&to_dl_pos(from), delta, |d| self.online(d))
-    }
-    fn gap_topology(&self) -> Option<&Topology> {
+    fn display_topology(&self) -> Option<&Topology> {
         Some(&self.topo)
     }
 
@@ -178,51 +153,6 @@ impl LayoutQuery for TopologyLayout {
 
     fn from_plane_unclamped(&self, screen: &ScreenId, plane: Point) -> Option<Point> {
         self.topo.from_plane_unclamped(&to_dl_id(screen), plane)
-    }
-
-    fn step(&self, from: &ScreenPos, delta: (f64, f64)) -> StepResult {
-        match self.topo.step_filtered(&to_dl_pos(from), delta, |d| self.online(d)) {
-            Some(r) => StepResult {
-                to: from_dl_pos(r.to),
-                crossed: r.crossed.into_iter().map(from_dl_id).collect(),
-                blocked_x: r.blocked_x,
-                blocked_y: r.blocked_y,
-            },
-            // 布局里还没有这块屏幕（布局与显示器列表不同步的瞬间）：原地不动。
-            None => StepResult {
-                to: from.clone(),
-                crossed: Vec::new(),
-                blocked_x: true,
-                blocked_y: true,
-            },
-        }
-    }
-
-    fn step_from_source(&self, from: &ScreenPos, delta: (f64, f64), source: DeviceId) -> StepResult {
-        match self
-            .topo
-            .step_from_source_filtered(&to_dl_pos(from), delta, Some(source), |d| self.online(d))
-        {
-            Some(r) => StepResult {
-                to: from_dl_pos(r.to),
-                crossed: r.crossed.into_iter().map(from_dl_id).collect(),
-                blocked_x: r.blocked_x,
-                blocked_y: r.blocked_y,
-            },
-            // 布局里还没有这块屏幕（布局与显示器列表不同步的瞬间）：原地不动。
-            None => StepResult {
-                to: from.clone(),
-                crossed: Vec::new(),
-                blocked_x: true,
-                blocked_y: true,
-            },
-        }
-    }
-
-    fn exit_through_edge(&self, from: &ScreenPos, delta_local: (f64, f64)) -> Option<ScreenPos> {
-        self.topo
-            .exit_through_edge_filtered(&to_dl_pos(from), delta_local, |d| self.online(d))
-            .map(from_dl_pos)
     }
 
     fn reference_per_native_unit(&self, screen: &ScreenId) -> Option<f64> {
@@ -396,90 +326,6 @@ mod tests {
     }
 
     #[test]
-    fn offline_device_screens_are_skipped() {
-        let mut m = model3();
-        m.set_online([dev(1), dev(2), dev(3)].into());
-        let a = ScreenPos::new(ScreenId::new(dev(1), "a"), Point::new(999.0, 500.0));
-        let q = m.compile(&Default::default());
-        assert_eq!(q.exit_through_edge(&a, (5.0, 0.0)).unwrap().screen.device, dev(2));
-        // X 离线：A 的右边直接通往 B（跨过 300/686 reference units 的空位）。
-        m.set_online([dev(1), dev(3)].into());
-        let q = m.compile(&Default::default());
-        let hit = q.exit_through_edge(&a, (5.0, 0.0)).unwrap();
-        assert_eq!(hit.screen.device, dev(3));
-        assert!(hit.local.x < 20.0 && (hit.local.y - 500.0).abs() < 1e-6, "{hit:?}");
-        let r = q.step(&a, (10.0 / 686.0, 0.0 / 686.0));
-        assert_eq!(r.to.screen.device, dev(3));
-        assert_eq!(r.crossed, vec![ScreenId::new(dev(3), "c")]);
-    }
-
-    #[test]
-    fn three_screens_with_gaps_cross_in_order_at_the_same_coordinate() {
-        let mut m = model3();
-        let mut l = m.layout().clone();
-        l.screens[1].rect.x = 530.0 / 686.0; // 230/686 reference units gap
-        l.screens[1].rect.y = 40.0 / 686.0;
-        l.screens[2].rect.x = 1130.0 / 686.0; // 300/686 reference units gap
-        l.screens[2].rect.y = -30.0 / 686.0;
-        m.set_layout(l);
-        m.set_online([dev(1), dev(2), dev(3)].into());
-        let q = m.compile(&Default::default());
-        let a = ScreenPos::new(ScreenId::new(dev(1), "a"), Point::new(990.0, 500.0));
-        let hit = q.exit_through_edge(&a, (20.0, 0.0)).unwrap();
-        assert_eq!(hit.screen, ScreenId::new(dev(2), "x"));
-        assert!((q.to_plane(&hit).unwrap().y - 150.0 / 686.0).abs() < 1e-6);
-        let r = q.step(&a, (320.0 / 686.0, 0.0 / 686.0));
-        assert_eq!(r.crossed, vec![ScreenId::new(dev(2), "x"), ScreenId::new(dev(3), "c")]);
-        let p = q.to_plane(&r.to).unwrap();
-        assert!(
-            (p.x - 1147.0 / 686.0).abs() < 1e-6 && (p.y - 150.0 / 686.0).abs() < 1e-6,
-            "{p:?}"
-        );
-        let back = q.step(&r.to, (-320.0 / 686.0, 0.0 / 686.0));
-        assert_eq!(
-            back.crossed,
-            vec![ScreenId::new(dev(2), "x"), ScreenId::new(dev(1), "a")]
-        );
-        // Crossings inset by a microscopic epsilon to avoid landing on an
-        // ambiguous edge; allow that accumulated numerical inset on return.
-        assert!((back.to.local.x - a.local.x).abs() < 1e-3, "{:?}", back.to);
-        assert!((back.to.local.y - a.local.y).abs() < 1e-3);
-
-        // No screen lies above A, and none lies to the right of C.
-        assert!(q.exit_through_edge(&a, (0.0, -1000.0)).is_none());
-        let wall = q.step(&a, (0.0 / 686.0, -1000.0 / 686.0));
-        assert_eq!(wall.to.screen, a.screen);
-        assert!(wall.blocked_y && wall.crossed.is_empty());
-        let c = ScreenPos::new(ScreenId::new(dev(3), "c"), Point::new(999.0, 600.0));
-        assert!(q.exit_through_edge(&c, (20.0, 0.0)).is_none());
-        assert!(q.step(&c, (20.0 / 686.0, 0.0 / 686.0)).blocked_x);
-    }
-
-    #[test]
-    fn input_mask_turns_precompiled_portals_into_walls_without_bridging() {
-        let mut m = model3();
-        m.set_online([dev(1), dev(2), dev(3)].into());
-        let compiled = m.compile(&Default::default());
-        let masked = compiled.with_online([dev(1), dev(3)].into());
-        assert!(Arc::ptr_eq(&compiled.topo, &masked.topo));
-        let a = ScreenPos::new(ScreenId::new(dev(1), "a"), Point::new(999., 500.));
-        assert!(masked.exit_through_edge(&a, (100., 0.)).is_none());
-        let stopped = masked.step(&a, (1000., 0.));
-        assert_eq!(stopped.to.screen, a.screen);
-        assert!(stopped.crossed.is_empty());
-        assert!(stopped.blocked_x);
-        assert!(
-            masked
-                .topology()
-                .first_portal_filtered(&to_dl_pos(&a), (1000., 0.), |d| masked.online(d))
-                .is_none()
-        );
-        let restored = masked.with_online([dev(1), dev(2), dev(3)].into());
-        assert!(Arc::ptr_eq(&compiled.topo, &restored.topo));
-        assert_eq!(restored.exit_through_edge(&a, (5., 0.)).unwrap().screen.device, dev(2));
-    }
-
-    #[test]
     fn pointer_destination_uses_hidden_geometry_and_preserves_visible_candidates() {
         let mut model = model3();
         model.set_online([dev(1), dev(2), dev(3)].into());
@@ -553,17 +399,6 @@ mod tests {
         let landing = query.pointer_destination(dev(1), dev(2)).unwrap();
         assert_eq!(landing.screen.display, "near");
         assert_eq!(landing.local, d.bounds.center());
-    }
-
-    #[test]
-    fn unknown_screen_stays_put() {
-        let m = model3();
-        let q = m.compile(&Default::default()); // 没有在线设备：空拓扑
-        let p = ScreenPos::new(ScreenId::new(dev(9), "?"), Point::new(1.0, 2.0));
-        let r = q.step(&p, (10.0 / 686.0, 0.0 / 686.0));
-        assert_eq!(r.to, p);
-        assert!(q.exit_through_edge(&p, (10.0, 0.0)).is_none());
-        assert!(q.reference_per_native_unit(&p.screen).is_none());
     }
 
     #[test]

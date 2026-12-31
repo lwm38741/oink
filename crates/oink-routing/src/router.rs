@@ -19,7 +19,9 @@ use oink_foundation::input::{
 };
 use oink_foundation::{DeviceId, Point, Rect};
 
-use crate::config::{ButtonHandoff, Os, RouterConfig};
+#[cfg(test)]
+use crate::config::ButtonHandoff;
+use crate::config::{Os, RouterConfig};
 use crate::hotkey::{HotkeyBinding, Hotkeys, Mods};
 use crate::layout::{LayoutQuery, ScreenId, ScreenPos};
 
@@ -63,20 +65,11 @@ use game::GameState;
 pub use game::{GameMode, GameModeStatus};
 pub use game_capture::PointerCaptureObservation;
 pub use local_modes::{SourceDecision, SourceDestination, SourceInput};
-mod button_diagnostics;
-mod edge;
-mod gap;
-mod resistance;
 mod volume_diagnostics;
-pub use button_diagnostics::{ButtonHold, ButtonRefusal, ButtonSourcePress};
-use resistance::Resistance;
 pub use volume_diagnostics::{VolumeAction, VolumeDecision, VolumeDestination, VolumeOriginKind};
 
 /// 单调时钟，微秒。由调用方提供（服务进程用真实时钟，模拟器用虚拟时钟）。
 pub type Micros = u64;
-
-/// 光标离屏幕边缘多近（本机单位）算「停在边上」：macOS 光标最多到 `right - ε`，Windows 到 `right - 1`。
-const EDGE_UNITS: f64 = 1.0;
 
 /// Relative motion repair keeps its existing two-turn cadence; ordinary
 /// focus/game/held snapshots are registered separately for the network heartbeat.
@@ -101,36 +94,22 @@ pub enum DecisionKind {
     Unlock,
     ReturnHome,
     FocusAccepted,
-    GapDepart,
-    GapReturn,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecisionReason {
-    EdgeCrossed,
     Locked,
     Paused,
     GameMode,
     HeldButtons,
     NotControllable,
-    Resistance,
     PreviousInstance,
     Stale,
     Accepted,
     UserRequest,
-    GapTravel,
-    NoTarget,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct DepartureEvidence<'a> {
-    pub pointer_source: Option<DeviceId>,
-    pub revision: u64,
-    pub bounds: Option<Rect>,
-    pub point: Option<&'a ScreenPos>,
 }
 pub trait RoutingDiagnostics: Send + Sync {
     fn touchpad_route(&self, _record: TouchpadRoute) {}
     fn touchpad_source(&self, _record: TouchpadSource) {}
-    fn held_buttons(&self, _record: ButtonRefusal) {}
     fn volume(&self, _record: VolumeDecision) {}
     fn source_decision(&self, _record: local_modes::SourceDecision) {}
     fn enabled(&self) -> bool;
@@ -149,35 +128,6 @@ pub trait RoutingDiagnostics: Send + Sync {
         _displays: &[DisplayInfo],
         _layout: &dyn LayoutQuery,
     ) {
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn crossing(
-        &self,
-        _layout: Arc<dyn LayoutQuery>,
-        _epoch: u64,
-        _from: &ScreenPos,
-        _delta: Point,
-        _local: bool,
-        _gap: bool,
-        _to: &ScreenPos,
-        _departure: DepartureEvidence<'_>,
-    ) {
-    }
-    /// Typed route metadata; the default preserves existing diagnostic sinks.
-    #[allow(clippy::too_many_arguments)]
-    fn crossing_with_zone(
-        &self,
-        layout: Arc<dyn LayoutQuery>,
-        epoch: u64,
-        from: &ScreenPos,
-        delta: Point,
-        local: bool,
-        gap: bool,
-        _trigger_zone: bool,
-        to: &ScreenPos,
-        departure: DepartureEvidence<'_>,
-    ) {
-        self.crossing(layout, epoch, from, delta, local, gap, to, departure);
     }
     fn decision(
         &self,
@@ -427,9 +377,6 @@ pub struct Router {
     layout: Arc<dyn LayoutQuery>,
     game: GameState,
     last_game_status: Option<GameModeStatus>,
-    /// 光标定位拖尾：源端的画圈识别与焦点机的绘制状态。
-    gap: Option<gap::GapTravel>,
-    gap_input: gap::GapInput,
     last_user_activity: Option<Micros>,
     last_local_user_activity: Option<Micros>,
     update_remote_until: Micros,
@@ -453,7 +400,6 @@ pub struct Router {
     displays: Vec<DisplayInfo>,
     display_revision: u64,
     feel: FeelProfile,
-    edge_regions: Vec<oink_foundation::input::EdgeResistanceRegion>,
 
     // ---- 焦点 ----
     epoch: u64,
@@ -469,15 +415,13 @@ pub struct Router {
     pointer: Option<ScreenPos>,
     local_cursor: Option<ScreenPos>,
     /// A shared pointer departed; own mouse-local use can reveal this cursor
-    /// independently of the group holder, including during gap travel.
+    /// independently of the group holder, including after an explicit handoff.
     local_mouse_hidden: bool,
     /// 焦点离开本机时的位置：收回焦点时光标回到这里。
     exit_point: Option<ScreenPos>,
     last_pointer_source: Option<DeviceId>,
     /// 本机作为源时换算位移的参考屏。
     ref_display: Option<String>,
-    /// 当前外缘上的本机阻力累计（达标前焦点仍在本机）。
-    resistance: Option<Resistance>,
     /// 本机所知的组内焦点：第 `epoch` 次移交后的焦点机。通常与 `holder` 相同；焦点机断线、
     /// 暂停、没有确认移交时本机只在本机收回焦点（「岛」），这时 `holder` 是本机而 `claim` 仍是它。
     /// 通告（`FocusState`）里发的是 `claim`，所以岛不会把焦点「抢」过来。
@@ -522,7 +466,6 @@ pub struct Router {
     // ---- 源端 ----
     keys: HashMap<KeyCode, Vec<Target>>,
     buttons: HashMap<MouseButton, Target>,
-    button_diagnostics: button_diagnostics::State,
     cursor_clip: cursor_clip::CursorClip,
     entry_protection: entry_protection::EntryProtectionState,
     scroll_target: Option<ScrollRoute<Target>>,
@@ -602,8 +545,6 @@ impl Router {
             layout,
             game,
             last_game_status: None,
-            gap: None,
-            gap_input: Default::default(),
             last_user_activity: None,
             last_local_user_activity: None,
             update_remote_until: 0,
@@ -634,8 +575,6 @@ impl Router {
             exit_point: None,
             last_pointer_source: None,
             ref_display: None,
-            resistance: None,
-            edge_regions: Vec::new(),
             claim: me,
             unconfirmed_since: None,
             rejoin: false,
@@ -661,7 +600,6 @@ impl Router {
             windows_lock: Default::default(),
             keys: HashMap::new(),
             buttons: HashMap::new(),
-            button_diagnostics: Default::default(),
             cursor_clip: Default::default(),
             entry_protection: Default::default(),
             scroll_target: None,
@@ -721,7 +659,6 @@ impl Router {
     }
 
     pub fn set_settings(&mut self, settings: crate::config::RoutingSettings) {
-        self.resistance = None;
         self.apply_source_modes(settings.mouse_mode, settings.keyboard_mode);
         self.set_accept_contacts(settings.accept_contacts);
         if self.cfg.settings.mac_scroll_feel != settings.mac_scroll_feel
@@ -750,8 +687,6 @@ impl Router {
 
     /// 使用调用方管理的布局（测试、模拟器）。之后路由不再维护布局数据。
     pub fn set_layout(&mut self, layout: Arc<dyn LayoutQuery>) {
-        self.gap_cancel();
-        self.resistance = None;
         self.layout = layout;
         self.validate_focus_lock_layout();
         self.enforce_screen_policy();
@@ -760,7 +695,6 @@ impl Router {
 
     /// 本机显示器变化（启动时也调用一次）。会通告给已连接的设备。
     pub fn set_local_displays(&mut self, displays: Vec<DisplayInfo>) {
-        self.resistance = None;
         if self.diagnostics.as_ref().is_some_and(|d| d.enabled()) && self.displays != displays {
             self.display_revision += 1;
         }
@@ -771,7 +705,6 @@ impl Router {
         if self.displays.is_empty() && self.locked_device() == Some(self.me()) {
             self.end_focus_lock();
         }
-        self.gap_cancel();
         let me = self.me();
         let remap = |pos: &ScreenPos| {
             let display = self.displays.iter().find(|d| d.key == pos.screen.display).or_else(|| {
@@ -816,7 +749,6 @@ impl Router {
 
     /// Query the local audio worker’s live forwarding destination.
     pub fn set_diagnostics(&mut self, diagnostics: Arc<dyn RoutingDiagnostics>) {
-        self.button_diagnostics.end_episode();
         self.diagnostics = Some(diagnostics);
     }
     fn diagnostic_log(&self, line: u32, message: &'static str, epoch: u64) {
@@ -849,40 +781,9 @@ impl Router {
             );
         }
     }
-    fn departure_evidence(&self, from: &ScreenPos) -> DepartureEvidence<'_> {
-        DepartureEvidence {
-            pointer_source: self.last_pointer_source,
-            revision: self.display_revision,
-            bounds: self
-                .displays
-                .iter()
-                .find(|d| d.key == from.screen.display)
-                .map(|d| d.bounds),
-            point: self.pointer.as_ref(),
-        }
-    }
     fn diagnostic(&self, kind: DecisionKind, reason: DecisionReason, target: Option<&ScreenPos>) {
-        if reason != DecisionReason::HeldButtons {
-            self.button_diagnostics.end_episode();
-        }
         if let Some(sink) = &self.diagnostics {
-            if kind == DecisionKind::Refused && reason == DecisionReason::HeldButtons {
-                self.diagnostic_button_refusal(sink.as_ref());
-            }
             sink.decision(kind, reason, self.epoch, self.holder, target);
-        }
-    }
-    fn refusal_reason(&self) -> DecisionReason {
-        if self.locked() {
-            DecisionReason::Locked
-        } else if self.paused {
-            DecisionReason::Paused
-        } else if self.game_mode().active {
-            DecisionReason::GameMode
-        } else if self.handoff_blocked() {
-            DecisionReason::HeldButtons
-        } else {
-            DecisionReason::NotControllable
         }
     }
     /// Capture-owner boundary probe, never called by periodic HeldSync/tick.
@@ -918,19 +819,20 @@ impl Router {
     /// 告诉路由本机光标当前位置（启动时，或平台实现发现光标被其他程序移动时）。
     pub fn set_cursor(&mut self, pos: Point) {
         let pos = self.system_clip_position(pos).map_or(pos, |at| at.local);
-        let was_gap = self.gap.is_some();
-        self.resistance = None;
         if let Some((key, bounds)) = self.locate(pos) {
             self.pointer = Some(ScreenPos::new(ScreenId::new(self.me(), key), bounds.clamp(pos)));
             self.local_cursor = self.pointer.clone();
         }
-        if was_gap {
-            self.gap_cancel();
-        }
     }
 
-    /// Adopt a fresh target readback without erasing fractional motion, gap
-    /// travel or edge pressure when the physical parked point has not changed.
+    pub fn local_pointer(&self) -> Option<Point> {
+        self.has_pointer_focus()
+            .then(|| self.pointer.as_ref().map(|p| p.local))?
+    }
+    pub fn has_pointer_focus(&self) -> bool {
+        self.holder == self.me()
+    }
+
     /// Off-desktop / failed reads preserve the existing prediction.
     pub fn reconcile_target_cursor(&mut self, pos: Point) -> bool {
         if !self.has_pointer_focus()
@@ -944,14 +846,7 @@ impl Router {
         if !self.displays.iter().any(|d| d.bounds.contains(pos)) {
             return false;
         }
-        // pointer is the current physical parked point even during virtual gap
-        // travel. local_cursor is a saved restore point and may be much older.
         if self.pointer.as_ref().is_some_and(|p| p.local == pos) {
-            return true;
-        }
-        if let Some(constrained) = self.target_readback_constrained_point(pos) {
-            self.pointer.as_mut().unwrap().local = constrained;
-            self.local_cursor = self.pointer.clone();
             return true;
         }
         self.set_cursor(pos);
@@ -1037,11 +932,6 @@ impl Router {
         if paused {
             self.set_owner_pointer_locked(false);
         }
-        if paused {
-            self.cancel_system_clip_motion();
-        }
-        self.gap_cancel();
-        self.resistance = None;
         if self.paused == paused {
             return;
         }
@@ -1105,7 +995,6 @@ impl Router {
             }
             self.keys.clear();
             self.buttons.clear();
-            self.button_diagnostics.release_origin(self.me());
             self.key_repeats.clear();
             self.forwarded.clear();
             self.press_routes.clear();
@@ -1154,15 +1043,9 @@ impl Router {
             self.suspend_focus_lock();
         }
         self.diagnostic(DecisionKind::ReturnHome, DecisionReason::UserRequest, None);
-        if self.pointer_in_gap() {
-            self.pointer = self.primary_display_center().or_else(|| self.pointer.clone());
-            self.gap_cancel();
-            return;
-        }
         if self.holder == self.me() {
             return;
         }
-        self.resistance = None;
         let at = self
             .primary_display_center()
             .or_else(|| self.exit_point.clone())
@@ -1217,8 +1100,7 @@ impl Router {
         self.lock_escape_keys.clear();
         self.publish_lock_escape();
         self.escape_consumed = false;
-        self.resistance = None;
-        if (own_source || self.pointer_in_gap()) && !self.locked() {
+        if own_source && !self.locked() {
             self.return_pointer_home();
         }
     }
@@ -1329,7 +1211,6 @@ impl Router {
         // Escape emergency wins immediately over a mouse pause waiting for UP.
         self.mouse_release_actions.clear();
         self.set_owner_pointer_locked(false);
-        self.cancel_system_clip_motion();
         self.cancel_source_contacts();
         self.cancel_local_gesture();
         self.retire_received_multifinger();
@@ -1506,8 +1387,6 @@ impl Router {
     pub fn drain_outputs(&mut self) -> Vec<Output> {
         self.refresh_windows_locks();
         self.sync_entry_protection();
-        // 任何入口都可能改变焦点、按钮、游戏模式或设置：交出输出前统一同步拖尾状态。
-        self.gap_sync();
         self.constrain_system_clip_outputs();
         std::mem::take(&mut self.out)
     }
@@ -1580,7 +1459,6 @@ impl Router {
                 self.escape_consumed = false;
             }
             self.keyboard.retire_modifier(code);
-            self.gap_input.modifiers.remove(&(self.me(), code));
         }
         if let Some(disposition) = self.mouse_shortcut_event(ev, now) {
             return disposition;
@@ -1644,13 +1522,6 @@ impl Router {
             self.source_decision(&ev.event, disposition, decision_start);
             return disposition;
         }
-        // A real event still counts as user activity when gap travel drops it.
-        // Reconciled modifiers and other synthetic input never enter that path.
-        self.gap_sync();
-        if !source_local && let Some(disposition) = self.gap_local_event(&ev.event) {
-            self.source_decision(&ev.event, disposition, decision_start);
-            return disposition;
-        }
         if !source_local {
             self.fresh_join_local_input(ev);
         }
@@ -1677,21 +1548,7 @@ impl Router {
             InputEvent::PointerDelta { dx, dy } => {
                 self.local_motion(dx, dy, if local_mouse_woke { None } else { ev.cursor }, now)
             }
-            InputEvent::Button { button, pressed } => {
-                let result = self.local_button(button, pressed);
-                if pressed && self.buttons.contains_key(&button) {
-                    self.button_diagnostics.press(
-                        self.me(),
-                        button,
-                        now,
-                        Some(ButtonSourcePress {
-                            physical: ev.physical,
-                            event_time_us: ev.time_us,
-                        }),
-                    );
-                }
-                result
-            }
+            InputEvent::Button { button, pressed } => self.local_button(button, pressed),
             InputEvent::Key { code, pressed } => {
                 if code.is_volume() && pressed {
                     self.capture_volume_origin(ev);
@@ -1801,7 +1658,7 @@ impl Router {
 
     // ================= 本机事件（源端） =================
 
-    fn local_motion(&mut self, dx: f64, dy: f64, cursor: Option<Point>, now: Micros) -> Disposition {
+    fn local_motion(&mut self, dx: f64, dy: f64, cursor: Option<Point>, _now: Micros) -> Disposition {
         if self.mouse_local() {
             if let Some(cursor) = cursor
                 && let Some((key, bounds)) = self.locate(cursor)
@@ -1819,18 +1676,6 @@ impl Router {
         }
         let me = self.me();
         if self.game_mode().active {
-            if self.holder == me && self.pointer_lock_escape_held() {
-                if self.defer_system_clip_motion(dx, dy, cursor, now) {
-                    return Disposition::Pass;
-                }
-                if let Some(actual) = cursor.and_then(|p| {
-                    self.locate(p)
-                        .map(|(key, bounds)| ScreenPos::new(ScreenId::new(me, key), bounds.clamp(p)))
-                }) && self.escape_cursor_motion(me, &actual, (dx, dy), now)
-                {
-                    return Disposition::Swallow;
-                }
-            }
             return if self.holder == me {
                 Disposition::Pass
             } else {
@@ -1843,154 +1688,18 @@ impl Router {
             self.send_motion(mx, my);
             return Disposition::Swallow;
         }
-        if self.defer_system_clip_motion(dx, dy, cursor, now) {
+        if self.system_clip_local_motion(cursor) {
             return Disposition::Pass;
         }
-        if self.system_clip_local_motion(dx, dy, cursor, now) {
-            return Disposition::Pass;
+        // The OS owns movement on its own desktop. Motion never changes device focus.
+        if let Some(c) = cursor {
+            self.set_cursor(c);
         }
-        if let Some(from) = self.pointer.clone()
-            && let Some(disposition) = self.gap_local_motion(&from, (dx, dy), cursor, now)
-        {
-            return disposition;
-        }
-        // 焦点在本机：光标由系统移动，路由只观察。注意在 macOS 上吞掉移动
-        // 事件挡不住光标（系统在截获之前已经移动了光标），所以这里从不靠「吞掉」拦光标：
-        // 移交时立即切到 `Remote`（解耦 + 停靠），需要把光标放到别处时注入 `MoveTo`。
-        let Some(c) = cursor else {
-            self.resistance = None;
-            return Disposition::Pass;
-        };
-        let Some((key, bounds)) = self.locate(c) else {
-            self.resistance = None;
-            return Disposition::Pass;
-        };
-        let prev = self.pointer.clone();
-        let cur = ScreenPos::new(ScreenId::new(me, key), bounds.clamp(c));
-        self.pointer = Some(cur.clone());
-        self.local_cursor = Some(cur.clone());
-        // 1. 系统把光标移到了本机的另一块屏幕：按布局看这一步从原来的屏幕出发通往哪里。
-        //    通往其他设备（布局里本机屏幕之间的排列与系统排列不同）→ 移交；否则尊重系统的跨屏。
-        if let Some(prev) = prev.clone().filter(|p| p.screen != cur.screen && p.screen.device == me) {
-            if let Some(dst) = self.layout.exit_through_edge(&prev, (dx, dy))
-                && dst.screen.device != me
-                && self.input_ready(dst.screen.device)
-                && !self.leave_blocked()
-            {
-                // 系统已把光标移进本机另一块屏幕：光标不在外缘上，不经过阻力区。
-                self.pointer = Some(prev);
-                self.diagnostic_log(line!(), "local edge crossing: requesting handoff", self.epoch + 1);
-                tracing::info!(origin = ?me, to = ?dst.screen.device, epoch = self.epoch + 1,
-                    reason = "local pointer crossed display edge", "focus handoff requested");
-                if let Some(d) = self.diagnostics.as_ref().filter(|d| d.enabled()) {
-                    d.crossing_with_zone(
-                        self.layout.clone(),
-                        self.epoch + 1,
-                        self.pointer.as_ref().unwrap(),
-                        Point::new(dx, dy),
-                        true,
-                        false,
-                        self.crossing_uses_zone(self.pointer.as_ref().unwrap(), (dx, dy), true),
-                        &dst,
-                        self.departure_evidence(self.pointer.as_ref().unwrap()),
-                    );
-                }
-                self.hand_off(dst);
-                return Disposition::Swallow;
-            }
-            return Disposition::Pass;
-        }
-
-        // Gap geometry owns edge decisions even when this step stayed on the
-        // screen. The legacy edge band below would otherwise hand off one pixel
-        // early (or at the inclusive left/top edge), skipping the entire gap.
-        // Keep OS cursor tracking above, including completed same-device moves;
-        // held buttons still use the stitching path below.
-        if self.gap_allowed() && !self.hidden_entry(me, &cur.screen.display) {
-            self.retain_resistance(&cur, me, (dx, dy));
-            return Disposition::Pass;
-        }
-        self.retain_resistance(&cur, me, (dx, dy));
-
-        // 2. 光标停在系统排列的屏幕外缘（系统挡住了，`cursor` 是处理这个事件之后的位置）且继续向外移动。
-        let c = cur.local;
-        let at_edge = (dx > 0.0 && c.x >= bounds.right() - EDGE_UNITS)
-            || (dx < 0.0 && c.x < bounds.x + EDGE_UNITS)
-            || (dy > 0.0 && c.y >= bounds.bottom() - EDGE_UNITS)
-            || (dy < 0.0 && c.y < bounds.y + EDGE_UNITS);
-        if !at_edge {
-            self.button_diagnostics.end_episode();
-            return Disposition::Pass;
-        }
-        // Native cursor coordinates already include this frame's on-screen
-        // movement. Preserve the normal component as edge pressure, but do not
-        // replay completed tangential travel after entering the target.
-        // An OS/display placement can invalidate the cache; only subtract a
-        // measured advance when it agrees with this delta after native clipping.
-        let delta = prev
-            .as_ref()
-            .filter(|p| p.screen == cur.screen)
-            .filter(|p| {
-                let predicted = bounds.clamp(Point::new(p.local.x + dx, p.local.y + dy));
-                (predicted.x - c.x).abs() <= EDGE_UNITS && (predicted.y - c.y).abs() <= EDGE_UNITS
-            })
-            .map_or((dx, dy), |p| {
-                let pressure_x =
-                    (dx > 0. && c.x >= bounds.right() - EDGE_UNITS) || (dx < 0. && c.x < bounds.x + EDGE_UNITS);
-                let pressure_y =
-                    (dy > 0. && c.y >= bounds.bottom() - EDGE_UNITS) || (dy < 0. && c.y < bounds.y + EDGE_UNITS);
-                (
-                    if pressure_x { dx } else { dx - (c.x - p.local.x) },
-                    if pressure_y { dy } else { dy - (c.y - p.local.y) },
-                )
-            });
-        let Some(dst) = self.layout.exit_through_edge(&cur, delta) else {
-            self.diagnostic(DecisionKind::Refused, DecisionReason::NoTarget, Some(&cur));
-            return Disposition::Pass;
-        };
-        if dst.screen.device == me {
-            // 布局里这条边通往本机的另一块屏幕，而系统排列在这里是墙：把光标放过去（macOS 上是 warp）。
-            if self.handoff_blocked() {
-                return Disposition::Pass;
-            }
-            self.out.push(Output::Inject(InjectEvent::MoveTo { pos: dst.local }));
-            self.pointer = Some(dst);
-            return Disposition::Swallow;
-        }
-        if !self.input_ready(dst.screen.device) || self.leave_blocked() {
-            self.diagnostic(DecisionKind::Refused, self.refusal_reason(), Some(&dst));
-            self.resistance = None;
-            return Disposition::Pass;
-        }
-        if !self.push_resistance(me, &cur, prev.as_ref(), &dst, (dx, dy), now) {
-            self.diagnostic(DecisionKind::Refused, DecisionReason::Resistance, Some(&dst));
-            return Disposition::Pass;
-        }
-        self.diagnostic_log(line!(), "local edge crossing: requesting handoff", self.epoch + 1);
-        tracing::info!(origin = ?me, to = ?dst.screen.device, epoch = self.epoch + 1,
-            reason = "local pointer crossed edge", "focus handoff requested");
-        if let Some(d) = self.diagnostics.as_ref().filter(|d| d.enabled()) {
-            d.crossing_with_zone(
-                self.layout.clone(),
-                self.epoch + 1,
-                &cur,
-                Point::new(delta.0, delta.1),
-                true,
-                false,
-                self.crossing_uses_zone(&cur, delta, true),
-                &dst,
-                self.departure_evidence(&cur),
-            );
-        }
-        self.hand_off(dst);
-        Disposition::Swallow
+        Disposition::Pass
     }
 
     fn local_button(&mut self, button: MouseButton, pressed: bool) -> Disposition {
         tracing::debug!(?button, pressed, held_target = ?self.buttons.get(&button), current_target = ?self.current_target(), "button trace: local routing");
-        if pressed && self.cfg.settings.button_handoff == ButtonHandoff::Block {
-            self.resistance = None;
-        }
         if pressed {
             // 按钮没有自动重复：已按下的按钮再次按下，说明上一次的抬起丢了（截获中断期间）。
             // 先按记录的目标补发抬起，再当作新的按下。
@@ -2006,7 +1715,6 @@ impl Router {
             }
             Disposition::Pass
         } else {
-            self.button_diagnostics.release(self.me(), button);
             match self.buttons.remove(&button) {
                 None => Disposition::Pass,
                 Some(t) => disposition_for(self.release_local_button(button, t)),
@@ -2016,7 +1724,6 @@ impl Router {
 
     /// 源端：把按钮的抬起发往按下时的目标。返回是否应放行给本机。
     fn release_local_button(&mut self, button: MouseButton, t: Target) -> bool {
-        self.button_diagnostics.release(self.me(), button);
         tracing::debug!(?button, target = ?t, "button trace: releasing toward recorded target");
         match t {
             Target::Local => true,
@@ -2702,10 +2409,6 @@ impl Router {
         if origin != self.me() {
             self.update_remote_until = now.saturating_add(60_000_000);
         }
-        self.gap_sync();
-        if self.gap_remote_event(from, origin, &msg) {
-            return;
-        }
         let me = self.me();
         if let InputMsg::Volume {
             route,
@@ -3105,68 +2808,30 @@ impl Router {
             .unwrap_or(self.reference_per_native_unit());
         let gain = self.layout.remote_pointer_gain(&from.screen, origin);
         let delta = (dx * gain / scale, dy * gain / scale);
-        if self.system_clip_remote_motion(&from, origin, dx, dy, delta, now) {
+        if self.system_clip_remote_motion(&from, delta) {
             return;
         }
-        if let Some(disposition) = self.gap_motion(&from, (dx, dy), origin, now) {
-            if disposition == Disposition::Pass {
-                let at = self.pointer.as_ref().unwrap();
-                self.out.push(Output::Inject(self.pushed_move(at, dx, dy, origin)));
+        self.move_on_desktop(&from, delta);
+    }
+
+    // Only native display rectangles participate, even with legacy peer layout metadata.
+    fn move_on_desktop(&mut self, from: &ScreenPos, delta: (f64, f64)) {
+        let desired = Point::new(from.local.x + delta.0, from.local.y + delta.1);
+        let Some((key, bounds)) = self.locate(desired) else {
+            return;
+        };
+        let pos = bounds.clamp(desired);
+        self.pointer = Some(ScreenPos::new(ScreenId::new(self.me(), key), pos));
+        let ev = if self.cfg.os == Os::Windows || pos != desired {
+            InjectEvent::MoveToWithDelta {
+                pos,
+                dx: delta.0,
+                dy: delta.1,
             }
-            return;
-        }
-        let r = self.layout.step_from_source(&from, (dx, dy), origin);
-        if r.to.screen.device == me {
-            self.button_diagnostics.end_episode();
-            self.retain_resistance(&r.to, origin, delta);
-            self.pointer = Some(r.to.clone());
-            let ev = if r.blocked_x || r.blocked_y || self.cfg.os == Os::Windows {
-                // Walls need the original delta (bug 8); Windows also uses it as
-                // capture motion evidence, even when an application clips the cursor.
-                self.pushed_move(&r.to, dx, dy, origin)
-            } else {
-                InjectEvent::MoveTo { pos: r.to.local }
-            };
-            self.out.push(Output::Inject(ev));
-            return;
-        }
-        if self.leave_blocked() || !self.input_ready(r.to.screen.device) {
-            self.diagnostic(DecisionKind::Refused, self.refusal_reason(), Some(&r.to));
-            self.resistance = None;
-            // 当作墙：留在当前屏幕内。
-            if let Some(p) = self.clamp_move(&from, dx, dy, origin) {
-                self.out.push(Output::Inject(self.pushed_move(&p, dx, dy, origin)));
-                self.pointer = Some(p);
-            }
-            return;
-        }
-        if let Some(p) = self.clamp_move(&from, dx, dy, origin) {
-            self.retain_resistance(&p, origin, delta);
-            if !self.push_resistance(origin, &p, Some(&from), &r.to, delta, now) {
-                self.diagnostic(DecisionKind::Refused, DecisionReason::Resistance, Some(&r.to));
-                self.out.push(Output::Inject(self.pushed_move(&p, dx, dy, origin)));
-                self.pointer = Some(p);
-                return;
-            }
-            self.pointer = Some(p);
-        }
-        self.diagnostic_log(line!(), "remote edge crossing: requesting handoff", self.epoch + 1);
-        tracing::info!(?origin, to = ?r.to.screen.device, epoch = self.epoch + 1,
-            reason = "pointer crossed edge", "focus handoff requested");
-        if let Some(d) = self.diagnostics.as_ref().filter(|d| d.enabled()) {
-            d.crossing_with_zone(
-                self.layout.clone(),
-                self.epoch + 1,
-                &from,
-                Point::new(dx, dy),
-                false,
-                false,
-                self.crossing_uses_zone(&from, (dx, dy), false),
-                &r.to,
-                self.departure_evidence(&from),
-            );
-        }
-        self.hand_off(r.to);
+        } else {
+            InjectEvent::MoveTo { pos }
+        };
+        self.out.push(Output::Inject(ev));
     }
 
     #[allow(clippy::too_many_arguments)] // Scroll fields plus the original source identity.
@@ -3462,7 +3127,6 @@ impl Router {
             if !h.buttons.insert(button) {
                 return;
             }
-            self.button_diagnostics.press(origin, button, self.input_time, None);
             let rc = self.button_refs.entry(button).or_insert(0);
             *rc += 1;
             if *rc == 1 {
@@ -3473,7 +3137,6 @@ impl Router {
             if !h.buttons.remove(&button) {
                 return;
             }
-            self.button_diagnostics.release(origin, button);
             self.release_button_ref(button);
         }
     }
@@ -3501,7 +3164,6 @@ impl Router {
 
     /// 释放为某个源按下的所有键和按钮（断线、心跳超时）。
     fn release_origin(&mut self, origin: DeviceId) {
-        self.button_diagnostics.release_origin(origin);
         self.multifinger.remove(&origin);
         if self.pending_contacts.origin == Some(origin) {
             self.pending_contacts.clear();
@@ -3654,7 +3316,7 @@ impl Router {
     pub(super) fn hand_off_with_entry(&mut self, dst: ScreenPos, pointer_shortcut: bool) {
         self.suspend_focus_lock();
         self.diagnostic_state("departing");
-        self.diagnostic(DecisionKind::Handoff, DecisionReason::EdgeCrossed, Some(&dst));
+        self.diagnostic(DecisionKind::Handoff, DecisionReason::UserRequest, Some(&dst));
         let epoch = self.epoch + 1;
         oink_foundation::handoff_timing::emit(oink_foundation::handoff_timing::Event::new(
             oink_foundation::handoff_timing::Stage::RoutingDecision,
@@ -3761,8 +3423,6 @@ impl Router {
     }
 
     fn become_source(&mut self, epoch: u64, holder: DeviceId) {
-        let was_gap = self.gap.take().is_some();
-        self.gap_input.modifiers.clear();
         let me = self.me();
         let was_holder = self.holder == me;
         let same_holder = self.holder == holder;
@@ -3781,24 +3441,16 @@ impl Router {
         if same_holder && !was_holder && self.locked_device() == Some(holder) {
             self.keep_game_focus_epoch();
         }
-        self.resistance = None;
         self.unconfirmed_since = None;
         self.rejoin = false;
         self.enter_due = None;
         if was_holder {
-            if !was_gap {
-                self.local_cursor = self.pointer.clone();
-            }
+            self.local_cursor = self.pointer.clone();
             self.exit_point = self.pointer.clone();
             self.ref_display = self.pointer.as_ref().map(|p| p.screen.display.clone());
-            // Leaving a shared destination hides its cursor regardless of its
-            // physical source mode. An independent cursor revealed during gap
-            // travel already belongs to the local mouse and stays usable.
-            if !self.mouse_local() || !was_gap || self.local_mouse_hidden {
-                self.local_mouse_hidden = self.mouse_local();
-                let park = self.park_point();
-                self.out.push(Output::SetMode(CaptureMode::Remote { park }));
-            }
+            self.local_mouse_hidden = self.mouse_local();
+            let park = self.park_point();
+            self.out.push(Output::SetMode(CaptureMode::Remote { park }));
         }
         self.retarget_modifiers();
         self.push_focus_status();
@@ -3808,7 +3460,6 @@ impl Router {
         if self.holder != self.me() && !self.keyboard_local() {
             self.cancel_caps();
         }
-        let was_gap = self.gap.take().is_some();
         let me = self.me();
         let was_holder = self.holder == me;
         if !was_holder && self.layout.contains_device(self.holder) {
@@ -3825,8 +3476,7 @@ impl Router {
         self.unconfirmed_since = None;
         self.rejoin = false;
         self.enter_due = None;
-        self.resistance = None;
-        if !was_holder || was_gap {
+        if !was_holder {
             // 光标落点交给 backend 与模式切换一起原子地执行（先在隐藏状态下放到进入点、再切模式、再显示）：
             // 分开输出「注入 MoveTo」与「切模式」时，两者在不同的队列里执行，中间的物理移动会把光标拉回
             // 停靠点（屏幕中央），光标先在中央露出来、再从中央出发。
@@ -3841,11 +3491,7 @@ impl Router {
             self.pointer = Some(p);
         }
         self.exit_point = None;
-        if was_gap {
-            self.gap_resume_modifiers();
-        } else {
-            self.retarget_modifiers();
-        }
+        self.retarget_modifiers();
         self.push_focus_status();
         self.restore_owner_pointer_lock();
     }
@@ -3904,7 +3550,6 @@ impl Router {
             self.physical_keys.remove(&code);
             self.lock_escape_keys.remove(&code);
             self.keyboard.retire_modifier(code);
-            self.gap_input.modifiers.remove(&(self.me(), code));
             if let Some(targets) = self.keys.remove(&code) {
                 // Release existing destinations before any new snapshot. A Local
                 // target already has OS UP; never inject another native key edge.
@@ -4072,7 +3717,6 @@ impl Router {
         if self.locked_device() == Some(peer) {
             self.end_focus_lock();
         }
-        self.gap_peer_lost(peer);
         self.diagnostic_log(line!(), "peer lost: releasing its keys and buttons", self.epoch);
         tracing::info!(?peer, "peer lost: releasing its keys and buttons");
         // 目标端：释放它按下的一切，停止重复。
@@ -4220,12 +3864,14 @@ impl Router {
         }
     }
 
+    #[cfg(test)]
     fn handoff_blocked(&self) -> bool {
         self.cfg.settings.button_handoff == ButtonHandoff::Block
             && (!self.button_refs.is_empty() || self.buttons.values().any(|t| *t == Target::Local))
     }
 
     /// 通往其他设备的边是墙：拖动中（`handoff_blocked`）、锁定当前焦点、共享暂停。
+    #[cfg(test)]
     fn leave_blocked(&self) -> bool {
         (self.game_mode().active && !self.pointer_lock_escape_held())
             || (self.locked() && !self.pointer_lock_escape_held())
@@ -4448,28 +4094,6 @@ impl Router {
             None => self.cfg.settings.fallback_reference_per_native_unit,
         }
     }
-
-    /// 被墙挡住的一步：移到 `to`，同时给出这一步没被裁剪时的位移（手部 plane 换成 `to` 所在屏幕的本机单位）。
-    fn pushed_move(&self, to: &ScreenPos, dx: f64, dy: f64, source: DeviceId) -> InjectEvent {
-        let k = self.display_reference_per_native_unit(&to.screen.display)
-            / self.layout.remote_pointer_gain(&to.screen, source);
-        InjectEvent::MoveToWithDelta {
-            pos: to.local,
-            dx: dx / k,
-            dy: dy / k,
-        }
-    }
-
-    /// 在当前屏幕内移动并裁剪到屏幕边缘（不能移交时用）。
-    fn clamp_move(&self, from: &ScreenPos, dx: f64, dy: f64, source: DeviceId) -> Option<ScreenPos> {
-        let gain = self.layout.remote_pointer_gain(&from.screen, source);
-        let plane = self.layout.to_plane(from)?;
-        let local = self
-            .layout
-            .from_plane(&from.screen, Point::new(plane.x + dx * gain, plane.y + dy * gain))?;
-        let bounds = self.displays.iter().find(|d| d.key == from.screen.display)?.bounds;
-        Some(ScreenPos::new(from.screen.clone(), bounds.clamp(local)))
-    }
 }
 
 /// 组内焦点的先后：`epoch` 大的新；`epoch` 相同（两台设备在同一 epoch 上各自移交了焦点）时
@@ -4528,34 +4152,6 @@ mod brightness_tests;
 
 #[cfg(test)]
 mod trigger_tests;
-
-impl Router {
-    fn crossing_uses_zone(&self, from: &ScreenPos, delta: (f64, f64), local: bool) -> bool {
-        let hand = if local {
-            if let Some(t) = self.layout.gap_topology() {
-                let id = oink_display::layout::ScreenId::new(from.screen.device, from.screen.display.clone());
-                let Some(s) = t.screen(&id) else {
-                    return false;
-                };
-                let (sx, sy) = s.physical_scale();
-                let gain = t.plane_gain(&id).unwrap();
-                (delta.0 * sx / gain, delta.1 * sy / gain)
-            } else {
-                return false;
-            }
-        } else {
-            delta
-        };
-        let source = if local {
-            self.me()
-        } else {
-            self.last_pointer_source.unwrap_or(self.me())
-        };
-        self.layout
-            .first_portal_from_source(from, hand, source)
-            .is_some_and(|p| p.trigger_zone)
-    }
-}
 
 #[cfg(test)]
 mod local_modes_tests;

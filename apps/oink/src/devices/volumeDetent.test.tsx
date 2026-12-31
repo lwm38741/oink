@@ -9,7 +9,7 @@ const native=vi.hoisted(()=>({invoke:vi.fn().mockResolvedValue(undefined)}));
 vi.mock('@tauri-apps/api/core',()=>({invoke:native.invoke,isTauri:()=>true}));
 const device:Device={id:'peer',name:'Peer',os:'mac',group:'self',ip:'',port:0,latency:null,lastSeen:null,cursor:'local',screen:'shared',mouse:'shared',keyboard:'shared',gameMode:'off',
   speaker:{mode:'forwarding',volume:99,muted:false},
-  microphone:{mode:'source',volume:99,muted:false,permissionGranted:true,virtualReady:true,canSetVolume:true}};
+  };
 beforeAll(()=>{
   vi.stubGlobal('PointerEvent',MouseEvent);
   HTMLElement.prototype.setPointerCapture=()=>{};
@@ -20,15 +20,15 @@ afterEach(()=>{cleanup();native.invoke.mockClear();});
 it.each([[0,0],[96,99],[97,100],[100,100],[103,100],[104,101],[200,200]])('maps raw %s to %s', (raw,value)=>{
   expect(pointerVolume(raw,200)).toBe(value);
 });
-function setup(kind:'speaker'|'microphone'|'exit'){
+function setup(kind:'speaker'|'exit'){
   const change=vi.fn();
   const d=kind==='exit'?{...device,speaker:{...device.speaker,mode:'exit' as const}}:device;
-  const {container}=render(<OinkProvider><VolumeRow d={d} microphone={kind==='microphone'} open tabbable onSpeaker={change}/></OinkProvider>);
+  const {container}=render(<OinkProvider><VolumeRow d={d} open tabbable onSpeaker={change}/></OinkProvider>);
   const slider=container.querySelector<HTMLElement>('[role="slider"]')!;
   slider.getBoundingClientRect=()=>({left:0,top:0,x:0,y:0,width:kind==='exit'?100:200,height:20,right:200,bottom:20,toJSON(){}});
   return {slider,change};
 }
-it.each(['speaker','microphone'] as const)('%s pointer haptic fires once per entry, not per move inside the band',kind=>{
+it.each(['speaker'] as const)('%s pointer haptic fires once per entry, not per move inside the band',kind=>{
   const {slider,change}=setup(kind);
   fireEvent.pointerDown(slider,{button:0,clientX:96,pointerId:1});
   expect(native.invoke).not.toHaveBeenCalled();
@@ -46,7 +46,7 @@ it.each(['speaker','microphone'] as const)('%s pointer haptic fires once per ent
   fireEvent.pointerUp(slider,{pointerId:2});
   expect(native.invoke).toHaveBeenCalledTimes(3); // a track click uses the same mapping
 });
-it.each(['speaker','microphone'] as const)('%s keyboard and wheel pass through 100 exactly, without a haptic',kind=>{
+it.each(['speaker'] as const)('%s keyboard and wheel pass through 100 exactly, without a haptic',kind=>{
   const {slider,change}=setup(kind);
   fireEvent.keyDown(slider,{key:'ArrowRight'});
   fireEvent.keyDown(slider,{key:'ArrowRight'});

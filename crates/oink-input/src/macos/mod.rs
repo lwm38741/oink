@@ -308,13 +308,6 @@ impl InputBackend for MacInput {
         .flatten()
     }
 
-    fn edge_resistance_regions(
-        &self,
-        displays: &[oink_foundation::display::DisplayInfo],
-    ) -> Vec<oink_foundation::input::EdgeResistanceRegion> {
-        system::edge_resistance_regions(displays)
-    }
-
     fn feel_profile(&self) -> FeelProfile {
         // Reuse the ordinary preference observer's 2 s cadence for checkbox-only
         // edits too: selected/enabled-source notifications need not describe such

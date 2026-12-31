@@ -39,18 +39,6 @@ impl ScreenPos {
     }
 }
 
-/// [`LayoutQuery::step`] 的结果。
-#[derive(Clone, Debug, PartialEq)]
-pub struct StepResult {
-    /// 终点（可能在另一台设备的屏幕上）。
-    pub to: ScreenPos,
-    /// 途中进入过的屏幕（按顺序，不含起点屏幕）。
-    pub crossed: Vec<ScreenId>,
-    /// 某个方向被墙挡住（指针沿墙滑动）。
-    pub blocked_x: bool,
-    pub blocked_y: bool,
-}
-
 /// 路由需要的布局查询。实现必须是纯计算（不做 I/O），会在截获回调的快路径里调用。
 #[allow(clippy::wrong_self_convention)] // 方法名沿用 calib 的接口草案
 pub trait LayoutQuery: Send + Sync {
@@ -76,33 +64,11 @@ pub trait LayoutQuery: Send + Sync {
             .into_iter()
             .find(|p| p.screen.device == target)
     }
-    /// Ordinary diagnostic projection of the same captured topology; omitted by simple layouts.
-    fn first_portal(&self, _from: &ScreenPos, _delta: (f64, f64)) -> Option<oink_display::layout::PortalExit> {
-        None
-    }
-    fn first_portal_from_source(
-        &self,
-        from: &ScreenPos,
-        delta: (f64, f64),
-        _source: DeviceId,
-    ) -> Option<oink_display::layout::PortalExit> {
-        self.first_portal(from, delta)
-    }
     /// Extra target-only pointer multiplier, independent of source and scroll scales.
     fn remote_pointer_gain(&self, _screen: &ScreenId, _source: DeviceId) -> f64 {
         1.0
     }
-    /// Selected native exit, using the same conversion and corner/wall decision
-    /// as exit_through_edge. Simple rectangular layouts have no portal metadata.
-    fn first_portal_native(
-        &self,
-        _from: &ScreenPos,
-        _delta_local: (f64, f64),
-    ) -> Option<oink_display::layout::PortalExit> {
-        None
-    }
-    /// Production portal geometry for optional gap travel; simple test layouts may omit it.
-    fn gap_topology(&self) -> Option<&oink_display::layout::Topology> {
+    fn display_topology(&self) -> Option<&oink_display::layout::Topology> {
         None
     }
 
@@ -116,16 +82,6 @@ pub trait LayoutQuery: Send + Sync {
     fn from_plane_unclamped(&self, _screen: &ScreenId, _mm: Point) -> Option<Point> {
         None
     }
-    /// 指针从 `from` 出发移动 `delta`（「手部 plane」：源机位移 × 源屏 [`LayoutQuery::reference_per_native_unit`]）：
-    /// 穿过传送门、被墙挡住（沿墙滑动），返回终点与途中进入过的屏幕。`from` 所在屏幕未知时原地不动。
-    fn step(&self, from: &ScreenPos, delta: (f64, f64)) -> StepResult;
-    fn step_from_source(&self, from: &ScreenPos, delta: (f64, f64), _source: DeviceId) -> StepResult {
-        self.step(from, delta)
-    }
-    /// 本机光标从 `from` 继续移动 `delta_local`（本机单位，系统已加速）时，是否会穿过传送门进入
-    /// **另一块屏幕**；会则返回落点，停在本屏（含撞墙）时为 `None`。落点可能是其他设备的屏幕，
-    /// 也可能是本机的另一块屏幕（调用方比较设备 ID）。
-    fn exit_through_edge(&self, from: &ScreenPos, delta_local: (f64, f64)) -> Option<ScreenPos>;
     /// 该屏幕每个本机单位对应的「手部 plane」（含按屏增益）。
     fn reference_per_native_unit(&self, screen: &ScreenId) -> Option<f64>;
 }

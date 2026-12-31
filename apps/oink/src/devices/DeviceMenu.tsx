@@ -1,4 +1,3 @@
-import { microphoneMode, microphoneState } from './DeviceList';
 import { tr } from '../i18n';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from 'react';
@@ -7,7 +6,7 @@ import { PermissionHint } from '../permissions/PermissionHint';
 import { Glyph } from './icons';
 import type { GlyphName } from './icons';
 import type { Device, GameMode } from './types';
-import { VolumeRow, type SpeakerAction, type MicrophoneAction } from './VolumeRow';
+import { type SpeakerAction } from './VolumeRow';
 import { faultReason, screenValue } from './data';
 import type { ShareKind, ShareValue } from './data';
 import type { IncomingRequest, Peer } from '../pairing/data';
@@ -113,21 +112,12 @@ const PauseIcon = <Icon><path d="M7.4 5v10M12.6 5v10"/></Icon>;
 const PowerIcon = <Icon><path d="M10 3.2v6.3M6.1 5.6a6.2 6.2 0 1 0 7.8 0"/></Icon>;
 const LeaveIcon = <Icon><path d="M8.2 3.6H5.4a1.8 1.8 0 0 0-1.8 1.8v9.2a1.8 1.8 0 0 0 1.8 1.8h2.8M12.6 6.6 16 10l-3.4 3.4M16 10H8.4"/></Icon>;
 const UnlockIcon = <Icon><rect x="4.5" y="9" width="11" height="7.5" rx="2"/><path d="M7.2 9V6.6a2.8 2.8 0 0 1 5.5-.7"/></Icon>;
-const EyeOffIcon = <Icon><path d="M3 10s2.6-5 7-5 7 5 7 5-2.6 5-7 5-7-5-7-5Z"/><circle cx="10" cy="10" r="2.2"/><path d="M4 4l12 12"/></Icon>;
 export interface SideContextMenuProps {
     devices: Device[];
-    /** Every screen, hidden ones included: a device's Hide/Show all screens reads them. */
-    screens?: { id: string; device: string; name: string; hidden: boolean }[];
-    /** Device menu: hide all of its screens, or show them all again when any is hidden. */
-    onScreensHidden: (deviceId: string, hidden: boolean) => void;
-    screenEditPending?: boolean;
-    /** Kept for callers compiled against the old owner-editability contract. */
-    editableScreenDevices?: ReadonlySet<string>;
     requests: IncomingRequest[];
     nearby: Peer[];
     onShare: (id: string, kind: ShareKind, value: ShareValue) => void;
-    onMicrophone?: (id:string,action:MicrophoneAction)=>void;
-    onGrantPermission?: (id:string,kind:'input_monitoring'|'microphone')=>void;
+    onGrantPermission?: (id:string,kind:'input_monitoring')=>void;
     onGameMode: (id: string, mode: GameMode) => void;
     onPause: (id: string, paused: boolean) => void;
     onLeave: (id: string) => void;
@@ -142,18 +132,17 @@ export interface SideContextMenuProps {
     children: ReactNode;
     standalone?: boolean;
 }
-export function SideContextMenu({ devices, screens = [], onScreensHidden, screenEditPending = false, editableScreenDevices: _editableScreenDevices, requests, nearby, onShare, onMicrophone, onGrantPermission, onGameMode, onPause, onLeave, onEditAddress, onShowWindow, onQuit, onAccept, onReject, onPair, onOpenChange, children, standalone = false }: SideContextMenuProps) {
+export function SideContextMenu({ devices, requests, nearby, onShare, onGrantPermission, onGameMode, onPause, onLeave, onEditAddress, onShowWindow, onQuit, onAccept, onReject, onPair, onOpenChange, children, standalone = false }: SideContextMenuProps) {
     const [ctx, setCtx] = useState<Ctx | null>(null);
     const [open, setOpenState] = useState(false);
     const ctxRef = useRef<Ctx | null>(null);
     const setOpen = (o: boolean) => { setOpenState(o); onOpenChange?.(o, o ? ctxRef.current?.kind ?? null : null); };
     const tray = standalone || ctx?.kind === 'tray';
-    const screen = ctx?.kind === 'screen' ? screens.find(s => s.id === ctx.id && !s.hidden) : undefined;
     const device = ctx?.kind === 'device' ? devices.find((d) => d.id === ctx.id)
         : tray ? devices.find((d) => d.group === 'self') : undefined;
     const request = ctx?.kind === 'request' ? requests.find((r) => r.id === ctx.id) : undefined;
     const peer = ctx?.kind === 'nearby' ? nearby.find((n) => n.id === ctx.id) : undefined;
-    const alive = !!(device || screen || request || peer);
+    const alive = !!(device || request || peer);
     useEffect(() => { if (open && !alive)
         setOpen(false); }, [open, alive]);
     const lastBody = useRef<ReactNode>(null);
@@ -188,16 +177,14 @@ export function SideContextMenu({ devices, screens = [], onScreensHidden, screen
         const self = d.group === 'self';
         const leave = self ? tr('离开设备组') : tr('踢出设备组');
         const locked = d.cursor === 'locked';
-        const anyHidden = d.screenSharing === false || d.screen === 'disabled' || screens.some(s => s.device === d.id && s.hidden);
         const exit = devices.find(x => x.group !== 'offline' && (x.speaker.configuredMode === 'receiver' || x.speaker.mode === 'exit'));
         const speakerReceiver = d.speaker.configuredMode === 'receiver' || d.speaker.mode === 'exit';
         const speakerSource = d.speaker.configuredMode === 'source' || d.speaker.mode === 'forwarding';
         const unavailable = (kind: ShareKind) => d.unknown || d.actionability?.[kind] === 'unavailable';
         const leaveItem = <MenuItem icon={LeaveIcon} tone="danger" onSelect={() => onLeave(d.id)}>{leave}</MenuItem>;
         body = <Fragment key={`${tray ? 'tray' : 'device'}:${d.id}`}>
-          {ro ? <><MenuItem icon={anyHidden ? 'eye' : EyeOffIcon} disabled={screenEditPending} onSelect={() => onScreensHidden(d.id, !anyHidden)}>{anyHidden ? tr('显示全部屏幕') : tr('隐藏全部屏幕')}</MenuItem><MenuItem icon="edit" onSelect={() => onEditAddress(d.id)}>{tr('编辑 IP')}</MenuItem><MenuSeparator/>{leaveItem}</> : <>
+          {ro ? <><MenuItem icon="edit" onSelect={() => onEditAddress(d.id)}>{tr('编辑 IP')}</MenuItem><MenuSeparator/>{leaveItem}</> : <>
             <MenuItem icon={locked ? UnlockIcon : 'lock'} disabled={unavailable('screen')} onSelect={() => onShare(d.id, 'screen', locked ? 'shared' : 'locked')}>{locked ? tr('解锁指针') : tr('锁定指针')}</MenuItem>
-            <MenuItem icon={anyHidden ? 'eye' : EyeOffIcon} disabled={unavailable('screen') || screenEditPending} onSelect={() => onScreensHidden(d.id, !anyHidden)}>{anyHidden ? tr('显示全部屏幕') : tr('隐藏全部屏幕')}</MenuItem>
             <MenuSub label={tr('输入设备')} icon={glyph('keyboard')}>
               <div className="devmenu__inputs" onKeyDownCapture={onKeyDownCapture} onKeyDown={e => {if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopPropagation();}}>
               {ROWS.filter(r => r.kind === 'keyboard' || r.kind === 'mouse').sort((a) => a.kind === 'keyboard' ? -1 : 1).map(r => <div className="devmenu__row" data-stop="" key={r.kind}>
@@ -206,17 +193,6 @@ export function SideContextMenu({ devices, screens = [], onScreensHidden, screen
                 {valueOf(d,r.kind) === 'fault' && !d.inputPermissionMissing ? <span className="devmenu__na">{faultReason(d,r.kind as ShareKind)}</span> : <Segmented<string> size="sm" className="devmenu__seg" disabled={!!d.inputPermissionMissing||unavailable(r.kind as ShareKind)} aria-labelledby={`devmenu-${r.kind}-${d.id}`} options={segOptions(r.options).map(o => ({...o, disabled: r.kind === 'mouse' && o.value === 'disabled' && !d.canDisableMouse}))} value={valueOf(d,r.kind)} onChange={v => onShare(d.id,r.kind as ShareKind,v as ShareValue)}/>}
                 </PermissionGate>
               </div>)}
-              <div className="devmenu__row" data-stop="">
-                <span title={microphoneState(d)} className="devmenu__label" data-tone={d.microphone?.mode==='source'?'accent':undefined} id={`devmenu-microphone-${d.id}`}>{glyph('microphone')}{tr('麦克风')}</span>
-                  <Segmented<string> size="sm" className="devmenu__seg" aria-labelledby={`devmenu-microphone-${d.id}`} disabled={!onMicrophone}
-                    options={[{value:'local',label:<span className="devmenu__opt">{tr('本地')}</span>},{value:'receive',label:<span className="devmenu__opt">{tr('接收')}</span>,disabled:!d.microphone?.virtualReady},{value:'shared',label:<span className="devmenu__opt">{tr('发送')}</span>,disabled:!d.microphone?.permissionGranted}]}
-                    value={microphoneMode(d)==='source'?'shared':microphoneMode(d)==='receiver'?'receive':'local'}
-                    onChange={value=>onMicrophone?.(d.id,value as 'shared'|'local'|'receive')}/>
-
-              </div>
-              {d.microphone?.mode==='source' && onMicrophone && <div className="devmenu__vol" data-stop="">
-                <VolumeRow d={d} microphone open tabbable onSpeaker={action=>onMicrophone(d.id,action)}/>
-              </div>}
               </div>
             </MenuSub>
             <MenuSub label={tr('游戏模式')} icon={glyph('game')}>
@@ -276,7 +252,7 @@ export function SideContextMenu({ devices, screens = [], onScreensHidden, screen
     </ContextMenu>);
 }
 
-function PermissionGate({missing,local,kind,onGrant,children}:{missing:boolean;local:boolean;kind:'input_monitoring'|'microphone';onGrant?:()=>void;children:ReactNode}) {
+function PermissionGate({missing,local,kind,onGrant,children}:{missing:boolean;local:boolean;kind:'input_monitoring';onGrant?:()=>void;children:ReactNode}) {
     return <PermissionHint kind={kind} local={local} onGrant={onGrant} disabled={!missing}>{({ label, onGrant: grant }) => <div className="devmenu__permission">
         {children}
         {missing && grant && <button type="button" className="devmenu__grant ok-focusable" aria-label={label} onClick={grant}/>}

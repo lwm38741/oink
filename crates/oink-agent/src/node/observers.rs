@@ -101,10 +101,10 @@ impl Node {
                 drop(inner);
                 let mut last_preferences = None;
                 let mut last_permissions = None;
+                let mut last_items = None;
                 let mut last_injection = None;
                 let mut last_input_capabilities = None;
                 let mut last_feel = None;
-                let mut last_edges = None;
                 let mut last_capture = None;
                 let mut volume_probe_attached = false;
                 let mut last_pointer = None;
@@ -127,7 +127,11 @@ impl Node {
                         // COM/SCM queries belong only to this ordinary observer.
                         // Command, focus and group paths read completed snapshots.
                         node.inner.windows_access.publish(observed);
-                        node.emit(ApiEvent::Permissions(crate::agent_api::permission_items(&node)));
+                        let items = crate::agent_api::permission_items(&node);
+                        if last_items.as_ref() != Some(&items) {
+                            last_items = Some(items.clone());
+                            node.emit(ApiEvent::Permissions(items));
+                        }
                     }
                     let remote_desktop = node.remote_desktop();
                     match node.apply_remote_desktop(remote_desktop) {
@@ -251,17 +255,15 @@ impl Node {
                         }
                         // Firewall/service configuration, network evidence and audio grants
                         // can change independently of input permissions.
-                        node.emit(ApiEvent::Permissions(crate::agent_api::permission_items(&node)));
+                        let items = crate::agent_api::permission_items(&node);
+                        if last_items.as_ref() != Some(&items) {
+                            last_items = Some(items.clone());
+                            node.emit(ApiEvent::Permissions(items));
+                        }
                         let feel = backend.feel_profile();
                         if last_feel.as_ref() != Some(&feel) {
                             input.send(InputCommand::LocalFeel(feel.clone()));
                             last_feel = Some(feel);
-                        }
-                        let displays = group.local_displays().displays.clone();
-                        let edges = backend.edge_resistance_regions(&displays);
-                        if group.local_displays().displays == displays && last_edges.as_ref() != Some(&edges) {
-                            input.send(InputCommand::EdgeResistance(edges.clone()));
-                            last_edges = Some(edges);
                         }
                     }
                     if *node.inner.input_environment.load() != environment {

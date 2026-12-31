@@ -1,4 +1,4 @@
-import { tr, problemText } from '../i18n';
+import { tr } from '../i18n';
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Tooltip } from 'oink-ui';
 import { Badge, CursorMark, GameMark, Glyph, OsLogo, PauseMark, Signal, SignalMark } from './icons';
@@ -7,7 +7,7 @@ import type { Device, DeviceGroup } from './types';
 import { canDisableInput, faultReason, formatLastSeen, offlineReasonText, gameActive } from './data';
 import type { ShareKind } from './data';
 import { VolumeRow, hasVolume } from './VolumeRow';
-import type { SpeakerAction, MicrophoneAction } from './VolumeRow';
+import type { SpeakerAction } from './VolumeRow';
 import { PermissionHint, type PermissionHintKind } from '../permissions/PermissionHint';
 import './devices.css';
 import { useCardLatency } from './useCardLatency';
@@ -22,9 +22,6 @@ interface Indicator {
     waves?: number;
     muted?: boolean;
     disabled?: boolean;
-}
-export function microphoneMode(d: Device): 'local' | 'receiver' | 'source' {
-    return d.microphone?.mode==='source' ? 'source' : d.microphone?.virtualReady && (d.microphone.mode==='receiver' || d.microphone.mode==='idle') ? 'receiver' : 'local';
 }
 export const volumeWaves = (v: number) => (v <= 0 ? 0 : v <= 33 ? 1 : v <= 66 ? 2 : v <= 100 ? 3 : 4);
 export function indicators(d: Device, noExit = false): Indicator[] {
@@ -94,14 +91,6 @@ export function audioTooltip(d: Device, exitName: string | null): string[] {
         }
     }
     return [state, tr('单击：{0}', single), ...(double ? [tr('双击：{0}', double)] : [])];
-}
-export function microphoneState(d: Device): string {
-    const mode = microphoneMode(d);
-    const fault = d.microphone?.fault?.code;
-    if (mode === 'local') return tr('麦克风：本地');
-    if (fault && fault !== 'none') return tr('麦克风：不可用，{0}', problemText(fault));
-    if (mode === 'source') return d.microphone?.permissionGranted ? tr('麦克风：发送') : tr('麦克风：不可用，{0}', problemText('permission_denied'));
-    return d.microphone?.waitingForSource ? tr('当前没有设备共享麦克风') : tr('麦克风：接收');
 }
 function StatusIcon({ ind, action, double, onActivate, tabbable, tooltip, permission, links }: {
     ind: Indicator;
@@ -174,7 +163,7 @@ function MetaLine({ d, now, onToggle, onSpeaker, onGrantPermission, onSelect, in
     onToggle?: (kind: ShareKind, mode: 'single' | 'double') => void;
     onSpeaker?: (action:SpeakerAction) => void;
     onSelect:()=>void;
-    onGrantPermission?: (kind: 'input_monitoring' | 'microphone') => void;
+    onGrantPermission?: (kind: 'input_monitoring') => void;
     interactive: boolean;
     tabbable: boolean;
     exitName: string | null;
@@ -243,13 +232,11 @@ export interface DeviceListProps {
     onSelect: (id: string) => void;
     onToggle?: (id: string, kind: ShareKind, mode: 'single' | 'double') => void;
     onSpeaker?: (id: string, a: SpeakerAction) => void;
-    onMicrophone?: (id: string, a: MicrophoneAction) => void;
     onPause?: (id: string, paused: boolean) => void;
     onGrantAccessibility?: () => void;
-    onGrantPermission?: (id: string, kind: 'input_monitoring' | 'microphone') => void;
+    onGrantPermission?: (id: string, kind: 'input_monitoring') => void;
     growIds?: ReadonlySet<string>;
     /** Hidden screens per device id (a device whose sharing is off counts all of its screens). */
-    hiddenScreens?: ReadonlyMap<string, number>;
     collapsed: boolean;
     now?: number;
     /** Moves an online device in the group-wide order (press-and-drag, or Alt+↑/↓ on a focused row). */
@@ -332,7 +319,7 @@ function useReorder(online: Device[], enabled: boolean, onReorder: DeviceListPro
     };
     return { shown, list, rowProps, reordering: !!drag };
 }
-export function DeviceList({ devices, selectedId, onSelect, onToggle, onSpeaker, onMicrophone, onPause, onGrantAccessibility, onGrantPermission, growIds, hiddenScreens, collapsed, now = Date.now(), onReorder }: DeviceListProps) {
+export function DeviceList({ devices, selectedId, onSelect, onToggle, onSpeaker, onPause, onGrantAccessibility, onGrantPermission, growIds, collapsed, now = Date.now(), onReorder }: DeviceListProps) {
     const exit = devices.find(d => d.group !== 'offline' && d.speaker.mode === 'exit');
     const reorderable = !!onReorder && !collapsed;
     const reorder = useReorder(devices.filter(d => d.group === 'online'), reorderable, onReorder);
@@ -349,7 +336,7 @@ export function DeviceList({ devices, selectedId, onSelect, onToggle, onSpeaker,
             </h3>
             <ul className="devs__list" ref={online ? reorder.list : undefined} data-reordering={online && reorder.reordering ? '' : undefined}>
               {list.map((d) => (<li key={d.id} {...(online ? reorder.rowProps(d.id) : {})}>
-                  <DeviceItem onGrantPermission={onGrantPermission ? kind => onGrantPermission(d.id, kind) : undefined} onGrantAccessibility={onGrantAccessibility} d={d} now={now} selected={!collapsed && d.id === selectedId} collapsed={collapsed} exitName={exit?.name ?? null} onSelect={() => onSelect(d.id)} onToggle={onToggle ? (kind, mode) => onToggle(d.id, kind, mode) : undefined} onSpeaker={onSpeaker ? (a) => onSpeaker(d.id, a) : undefined} onPause={onPause ? (p) => onPause(d.id, p) : undefined} onMicrophone={onMicrophone ? a=>onMicrophone(d.id,a) : undefined} grow={collapsed && !!growIds?.has(d.id)} hiddenScreens={hiddenScreens?.get(d.id) ?? 0} reorderable={online && reorderable && list.length > 1}/>
+                  <DeviceItem onGrantPermission={onGrantPermission ? kind => onGrantPermission(d.id, kind) : undefined} onGrantAccessibility={onGrantAccessibility} d={d} now={now} selected={!collapsed && d.id === selectedId} collapsed={collapsed} exitName={exit?.name ?? null} onSelect={() => onSelect(d.id)} onToggle={onToggle ? (kind, mode) => onToggle(d.id, kind, mode) : undefined} onSpeaker={onSpeaker ? (a) => onSpeaker(d.id, a) : undefined} onPause={onPause ? (p) => onPause(d.id, p) : undefined} grow={collapsed && !!growIds?.has(d.id)} reorderable={online && reorderable && list.length > 1}/>
                 </li>))}
             </ul>
           </section>);
@@ -373,7 +360,7 @@ function DeviceSignal({ d, shown }: { d: Device; shown: boolean }) {
     const latency = useCardLatency(d);
     return <SignalMark latency={latency} offline={d.group === 'offline'} shown={shown}/>;
 }
-export function DeviceItem({ d, now, selected, collapsed, exitName = null, onSelect, onToggle, onSpeaker, onMicrophone, volumeOpen = false, grow = false, hiddenScreens = 0, onGrantAccessibility, onGrantPermission, reorderable = false }: {
+export function DeviceItem({ d, now, selected, collapsed, exitName = null, onSelect, onToggle, onSpeaker, volumeOpen = false, grow = false, onGrantAccessibility, onGrantPermission, reorderable = false }: {
     d: Device;
     now: number;
     selected: boolean;
@@ -383,13 +370,11 @@ export function DeviceItem({ d, now, selected, collapsed, exitName = null, onSel
     exitName?: string | null;
     onToggle?: (kind: ShareKind, mode: 'single' | 'double') => void;
     onSpeaker?: (a: SpeakerAction) => void;
-    onMicrophone?: (a: MicrophoneAction) => void;
     onPause?: (paused: boolean) => void;
     volumeOpen?: boolean;
     grow?: boolean;
-    hiddenScreens?: number;
     onGrantAccessibility?: () => void;
-    onGrantPermission?: (kind: 'input_monitoring' | 'microphone') => void;
+    onGrantPermission?: (kind: 'input_monitoring') => void;
     /** Alt+↑/↓ on the focused row moves it in the online list. */
     reorderable?: boolean;
 }) {
@@ -408,12 +393,11 @@ export function DeviceItem({ d, now, selected, collapsed, exitName = null, onSel
                 : d.group !== 'offline' && (d.cursor === 'local' || d.cursor === 'locked') && <CursorMark locked={d.cursor === 'locked'} tooltip={!collapsed}/>}
       </span>
       <span className="dev__text">
-        <span className="dev__title"><span className="dev__name">{d.name}</span>{d.accessibilityMissing ? <AccessibilityIndicator local={d.group === 'self'} onGrant={onGrantAccessibility} tabbable={!collapsed}/> : hiddenScreens > 0 && <Tooltip interactive={false} content={tr('{0} 块屏幕已隐藏', hiddenScreens)}><span className="dev__hidden" role="img" aria-label={tr('{0} 块屏幕已隐藏', hiddenScreens)}><svg viewBox="0 0 16 16" aria-hidden><path d="M2 8s2.3-4.2 6-4.2S14 8 14 8s-2.3 4.2-6 4.2S2 8 2 8Z"/><circle cx="8" cy="8" r="1.8"/><path d="M3 3l10 10"/></svg></span></Tooltip>}</span>
+        <span className="dev__title"><span className="dev__name">{d.name}</span>{d.accessibilityMissing && <AccessibilityIndicator local={d.group === 'self'} onGrant={onGrantAccessibility} tabbable={!collapsed}/>}</span>
         <MetaLine onGrantPermission={onGrantPermission} onSelect={selected ? () => {} : onSelect} onSpeaker={onSpeaker} d={d} now={now} onToggle={onToggle} interactive={!collapsed} tabbable exitName={exitName}/>
       </span>
       <Connection d={d}/>
       
       {onSpeaker && d.group !== 'offline' && <VolumeRow d={d} open={(selected || volumeOpen) && !collapsed} tabbable onSpeaker={onSpeaker}/>}
-      {onMicrophone && d.group !== 'offline' && d.microphone?.mode==='source' && <VolumeRow d={d} microphone open={(selected || volumeOpen) && !collapsed} tabbable onSpeaker={onMicrophone}/>}
     </div>);
 }

@@ -54,8 +54,8 @@ it('draws device glyphs at menu icon size, like the prototype', async () => {
 });
 
 it('lists the online device items in prototype order with a danger kick', async () => {
-  menu({ target: 'device:remote', screens: [{ id: 'remote:1', device: 'remote', name: 'Display 1', hidden: false }] });
-  expect(await items()).toEqual(['Lock pointer', 'Hide all screens', 'Input devices', 'Game mode', 'Set as audio output', 'Pause sharing', 'Remove from group']);
+  menu({ target: 'device:remote', });
+  expect(await items()).toEqual(['Lock pointer', 'Input devices', 'Game mode', 'Set as audio output', 'Pause sharing', 'Remove from group']);
   expect(screen.getByRole('menuitem', { name: 'Remove from group' }).className).toMatch(/danger/);
 });
 
@@ -65,37 +65,17 @@ it('shows an open lock to unlock a locked pointer', async () => {
   expect(item.querySelector('path')?.getAttribute('d')).toBe('M7.2 9V6.6a2.8 2.8 0 0 1 5.5-.7');
 });
 
-it('offers show all once any screen of the device is hidden', async () => {
-  const handlers = menu({ target: 'device:remote', screens: [
-    { id: 'remote:1', device: 'remote', name: 'Display 1', hidden: true },
-    { id: 'remote:2', device: 'remote', name: 'Display 2', hidden: false },
-  ] });
-  expect(await items()).not.toContain('Show screen');
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Show all screens' }));
-  expect(handlers.onScreensHidden).toHaveBeenCalledWith('remote', false);
-});
-
-it('hides all screens while none is hidden', async () => {
-  const handlers = menu({ target: 'device:remote', screens: [{ id: 'remote:1', device: 'remote', name: 'Display 1', hidden: false }] });
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide all screens' }));
-  expect(handlers.onScreensHidden).toHaveBeenCalledWith('remote', true);
-});
-
-
-
 it.each(['self','online'] as const)('permission actions stay on the owning device (%s)',async group=>{
   setLanguage('en');
   const grant=vi.fn();
   menu({target:'device:remote',devices:[{...remote,group,inputPermissionMissing:true,
-    microphone:{mode:'idle',permissionGranted:false,virtualReady:true,volume:100,muted:false,canSetVolume:false}}],
-    onGrantPermission:grant,onMicrophone:vi.fn()});
+    }],
+    onGrantPermission:grant});
   const input=await screen.findByRole('menuitem',{name:'Input devices'});
   input.focus();
   fireEvent.keyDown(input,{key:'ArrowRight'});
-  await screen.findByText('Microphone');
+  await screen.findAllByRole('radio');
   if(group==='self') {
-    expect(screen.getByRole('radio',{name:'Send'}).getAttribute('disabled')).not.toBeNull();
-    expect(screen.getByRole('radio',{name:'Receive'}).getAttribute('disabled')).toBeNull();
     const inputGrant=screen.getAllByRole('button',{name:'Input Monitoring permission missing, grant access'});
     fireEvent.click(inputGrant[0]);
     expect(grant).toHaveBeenCalledWith('remote','input_monitoring');
@@ -140,11 +120,6 @@ it.each([
 });
 
 
-it('allows offline device rows to show hidden screens', async () => {
-  const handlers = menu({ target: 'device:remote', devices: [{ ...remote, group: 'offline', screenSharing: false }] });
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Show all screens' }));
-  expect(handlers.onScreensHidden).toHaveBeenCalledWith('remote', false);
-});
 
 
 
@@ -152,10 +127,10 @@ it.each(['self', 'online'] as const)('disables unavailable resume for a paused %
   setLanguage('en');
   const onPause = vi.fn();
   menu({ target: 'device:remote', devices: [{ ...remote, group, paused: true, pauseReason: 'remote_desktop', canPause: false }], onPause,
-    screens: [{ id: 'remote:1', device: 'remote', name: 'Display', hidden: false }] });
+    });
   const resume = await screen.findByRole('menuitem', { name: 'Resume sharing' });
   expect(resume.getAttribute('aria-disabled')).toBe('true');
   fireEvent.click(resume);
   expect(onPause).not.toHaveBeenCalled();
-  expect((await screen.findByRole('menuitem', { name: 'Hide all screens' })).getAttribute('aria-disabled')).not.toBe('true');
+  expect(screen.queryByText('Hide all screens')).toBeNull();
 });

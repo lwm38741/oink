@@ -404,14 +404,6 @@ pub trait InputBackend: Send + Sync {
     ) -> Option<pointer_capture::CaptureSample> {
         Some(sample)
     }
-    /// System edge reservations for these displays. Called outside the capture callback;
-    /// implementations may read preferences. Unsupported backends need no reservations.
-    fn edge_resistance_regions(
-        &self,
-        _displays: &[oink_foundation::display::DisplayInfo],
-    ) -> Vec<oink_foundation::input::EdgeResistanceRegion> {
-        Vec::new()
-    }
     /// 本机的手感设置（按键重复、滚动等）。
     fn feel_profile(&self) -> FeelProfile;
     fn permissions(&self) -> InputPermissions;

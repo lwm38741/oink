@@ -435,23 +435,6 @@ pub struct InputPermissions {
     pub secure_input_active: bool,
 }
 
-/// Platform-reported local screen edges reserved for system interactions.
-/// Not sent over the wire; an empty list means immediate handoff everywhere.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EdgeResistanceRegion {
-    pub display: String,
-    pub edges: Vec<ScreenEdge>,
-    pub corners: Vec<ScreenCorner>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ScreenEdge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenCorner {
     TopLeft,

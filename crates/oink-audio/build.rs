@@ -1,6 +1,5 @@
 fn main() {
     println!("cargo:rerun-if-changed=native/pull_benchmark.c");
-    println!("cargo:rerun-if-changed=native/microphone.m");
     println!("cargo:rerun-if-changed=native/realtime.c");
     println!("cargo:rerun-if-changed=native/macos.m");
     println!("cargo:rerun-if-changed=native/macos_mute.m");
@@ -31,7 +30,6 @@ fn main() {
             .file("native/macos_playback.m")
             .file("native/macos_devices.m")
             .file("native/power.m")
-            .file("native/microphone.m")
             .file("native/exit_volume.m")
             .file("native/media_pause.m")
             .flag("-fobjc-arc")

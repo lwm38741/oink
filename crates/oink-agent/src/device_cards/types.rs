@@ -414,31 +414,6 @@ pub struct SpeakerCard {
     pub forwarding: Option<ForwardingCard>,
     pub local_output: Option<LocalOutputCard>,
 }
-codes!(MicrophoneMode {
-    Unavailable,
-    Idle,
-    Source,
-    Receiver,
-    Muted
-});
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MicrophoneCard {
-    pub mode: MicrophoneMode,
-    pub fault: Option<ResourceFault>,
-    pub receiving_active: bool,
-    pub permission_granted: bool,
-    pub virtual_ready: bool,
-    pub capture_active: bool,
-    pub consumer_active: bool,
-    pub source_device: Option<DeviceKey>,
-    pub source_name: Option<String>,
-    pub share_action: CardAction,
-    pub local_action: CardAction,
-    pub receive_action: CardAction,
-    pub controls_token: Option<String>,
-    pub forwarding: Option<ForwardingCard>,
-}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameActions {
     pub auto: CardAction,
@@ -478,7 +453,6 @@ pub struct DeviceCardStatus {
     pub mouse: ResourceCard,
     pub keyboard: KeyboardCard,
     pub speaker: SpeakerCard,
-    pub microphone: MicrophoneCard,
     pub game: GameCard,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

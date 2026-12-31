@@ -180,7 +180,7 @@ export interface PeerStatus {
 }
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
 export interface LogLine { seq: number; at_ms: number; level: LogLevel; target: string; message: string }
-export type PermissionKind = "accessibility" | "input_monitoring" | "local_network" | "firewall" | "system_service" | "audio_capture" | "microphone";
+export type PermissionKind = "accessibility" | "input_monitoring" | "local_network" | "firewall" | "system_service" | "audio_capture";
 export type PermissionState = "Granted" | "Denied" | "NotDetermined" | "NotApplicable" | "NotGranted";
 export interface PermissionItem { kind: PermissionKind; state: PermissionState; required: boolean }
 
@@ -200,7 +200,6 @@ export interface GameModeStatus {
 
 export type ApiEvent =
   | { type: "mouse_shortcut_recorded"; data: { token: string; keys: string[] } }
-  | { type: "no_shared_microphone" }
   | { type: "launch_at_login"; data: LaunchAtLoginStatus }
   | { type: "audio"; data: AudioStatus }
   | { type: "game_mode"; data: GameModeStatus }
@@ -381,8 +380,6 @@ export interface AudioCaptureLevels {
 export interface AudioClaimStamp {counter:number;owner:AudioDeviceId}
 export interface AudioProblem {code:number;native_code:number|null;retry_after_ms:number|null}
 export interface AudioStatus {
-  microphone_input?: string | null;
-  microphone_inputs?: {id:string;name:string}[];
   /** This node's 3s Low pacing audio hold; speaker silence is excluded. */
   audio_activity: boolean;
   settings: AudioSettings;
@@ -410,18 +407,3 @@ export interface AudioStatus {
 }
 
 export interface LiveViews { stats: boolean; card_signals: boolean; }
-
-export interface MicrophonePluginStatus {
-  state: 'unsupported'|'not_installed'|'unmanaged'|'installed'|'version_mismatch'|'not_loaded'|'error';
-  operation:'idle'|'installing'|'uninstalling';
-  refreshing?:boolean;
-  step?:'verify'|'extract'|'install_driver'|'uninstall_driver'|'copy_plugin'|'remove_plugin'|'restart_audio'|'finish'|null;
-  step_started_at_ms?:number|null;
-  restart_required?:boolean;
-  last_operation:'install'|'uninstall'|null;
-  detail?:string|null;
-  input_loaded:boolean;
-  managed?:boolean;
-  error_kind:string|null;
-  last_operation_succeeded:boolean|null;
-}

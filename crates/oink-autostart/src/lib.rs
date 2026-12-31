@@ -17,8 +17,6 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(windows, test))]
-mod run_entry;
 #[cfg(windows)]
 mod windows;
 
@@ -292,7 +290,7 @@ pub fn launched_at_login() -> bool {
     std::env::var_os(LOGIN_LAUNCH_ENV).is_some_and(|v| v == "1")
 }
 
-/// Windows Run entries use a short-lived argument-bearing entry. The resident
+/// Windows logon tasks use a short-lived argument-bearing entry. The resident
 /// tray is argument-free so installation role checks identify it unambiguously.
 /// The login marker suppresses its normal window. A failed launch returns failure
 /// before creating a tray or WebView; it never registers a login item implicitly.

@@ -116,8 +116,6 @@ impl Owner {
         if let Err(reason) = self.apply_locked() {
             tracing::warn!(reason = reason.number(), "audio owner reconciliation failed");
             // A persistence or baseline failure never authorizes a guessed exit.
-            self.microphone.resolution = Resolution::Unknown;
-            self.stop_microphone();
             self.transition(Resolution::Unknown);
         }
     }
@@ -148,7 +146,6 @@ impl Owner {
             };
         }
         self.paused = self.group.applied().paused;
-        self.apply_microphone()?;
         self.streams.pause_changed(self.paused || self.update_suspended);
         let Some(group) = self.active_group else {
             self.transition(Resolution::Unknown);
@@ -449,15 +446,6 @@ impl Owner {
         let gate = self.gate.clone();
         let _guard = lock(&gate);
         self.authorize(requester, group)?;
-        if matches!(
-            option,
-            LocalOption::MicrophoneShareClaim
-                | LocalOption::MicrophoneControls
-                | LocalOption::MicrophoneReceiveMuted
-                | LocalOption::MicrophoneInput
-        ) {
-            return self.set_microphone_option(option, expected, patch);
-        }
         if !matches!(option, LocalOption::ForwardingEnabled | LocalOption::ForwardingControls) {
             return Err(Failure::UnsupportedOption);
         }
@@ -599,9 +587,6 @@ impl Owner {
         }
     }
     pub(super) fn refresh_exit_binding(&mut self, force: bool) -> Result<(), Failure> {
-        if self.driver_change_active() {
-            return Ok(());
-        }
         if self.resolution.owner() != Some(self.links.id()) {
             if self.exit_volume.state().is_some() {
                 self.exit_volume.retire();
@@ -722,7 +707,7 @@ impl Owner {
         let members = self.group.members();
         let peer_boot = self.resolution.owner().and_then(|peer| self.group.peer_boot(peer));
         let local_volume = self.exit_volume.state();
-        // Facts and native volume observations are immutable snapshots. A mic
+        // Facts and native volume observations are immutable snapshots. An audio
         // health tick need not rebuild the speaker's nested wire DTOs while all
         // of these inputs are unchanged. Link loss/boot, roster/facts, claim,
         // consent and local output generation changes invalidate immediately.
@@ -1018,7 +1003,7 @@ impl Owner {
             )
     }
     pub(super) fn prepare_peer(&mut self, peer: DeviceId) {
-        if self.update_suspended || self.driver_change_active() {
+        if self.update_suspended {
             return;
         }
         let Some(current_boot) = self.current_boot(peer) else {
@@ -1189,19 +1174,6 @@ impl Owner {
         let _ = self.streams.send(peer, &Message::AudioPreparedAck(ack), Instant::now());
     }
     pub(super) fn message(&mut self, peer: DeviceId, message: Message) {
-        let driver_change = self.driver_change_active();
-        // M0 stays connected while the installer owns native audio. Keep the
-        // latest authenticated source intent: dropping its one reliable offer
-        // leaves both peers waiting forever after maintenance. prepare_peer
-        // still fences device/session admission until the guard is released.
-        if driver_change
-            && !matches!(
-                &message,
-                Message::AudioSourceRouteOffer(_) | Message::AudioQualitySourceOffer(_)
-            )
-        {
-            return;
-        }
         if self.update_suspended {
             // Admission may reopen between receiving a fresh offer and the next
             // timer tick. Reconcile first so abort does not discard that offer.
@@ -1213,22 +1185,20 @@ impl Owner {
         let Some(current_boot) = self.current_boot(peer) else {
             return;
         };
-        self.microphone_message(peer, &message);
         match message {
             Message::AudioSourceRouteOffer(offer) | Message::AudioQualitySourceOffer(offer) => {
-                let reason = if offer.source() != Ok(current_boot.clone())
-                    || offer.receiver() != Ok(boot(self.links.boot()))
-                {
-                    Some(Failure::StaleBoot)
-                } else if self.resolution.owner() != Some(self.links.id()) {
-                    Some(Failure::NotExit)
-                } else if self.resolution.stamp().map(Stamp::to_wire) != offer.exit_claim().ok() {
-                    Some(Failure::RouteChanged)
-                } else if self.paused || self.power_state.sleeping || (!driver_change && self.bound_output.is_none()) {
-                    Some(Failure::OutputUnavailable)
-                } else {
-                    None
-                };
+                let reason =
+                    if offer.source() != Ok(current_boot.clone()) || offer.receiver() != Ok(boot(self.links.boot())) {
+                        Some(Failure::StaleBoot)
+                    } else if self.resolution.owner() != Some(self.links.id()) {
+                        Some(Failure::NotExit)
+                    } else if self.resolution.stamp().map(Stamp::to_wire) != offer.exit_claim().ok() {
+                        Some(Failure::RouteChanged)
+                    } else if self.paused || self.power_state.sleeping || self.bound_output.is_none() {
+                        Some(Failure::OutputUnavailable)
+                    } else {
+                        None
+                    };
                 if let Some(reason) = reason {
                     self.refuse_offer(peer, offer, reason);
                     return;

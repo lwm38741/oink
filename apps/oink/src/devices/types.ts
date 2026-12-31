@@ -40,13 +40,6 @@ export interface Device {
     mouse: ShareState | 'disabled';
     keyboard: KeyboardState;
     speaker: SpeakerState;
-    microphone?: {
-        mode: 'unavailable' | 'idle' | 'source' | 'receiver' | 'muted';
-        permissionGranted: boolean; virtualReady: boolean; waitingForSource?: boolean;
-        captureActive?: boolean; consumerActive?: boolean; receivingActive?: boolean;
-        fault?: import('../api/cards').ResourceFault | null;
-        volume: number; muted: boolean; canSetVolume: boolean;
-    };
     inputPermissionMissing?: boolean;
     gameMode: GameMode | null;
     gameActive?: boolean | null;

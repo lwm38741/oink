@@ -15,7 +15,6 @@ const device: Device = {
   lastSeen:null, cursor:'local', screen:'shared', mouse:'shared', keyboard:'shared',
    gameMode:'auto', canDisableMouse:true,
   speaker:{mode:'exit', volume:80, volumeKnown:true, mutedKnown:true, canSetVolume:true, muted:false},
-  microphone:{mode:'source', permissionGranted:true, virtualReady:true, volume:100, muted:false, canSetVolume:true},
 };
 function setup(d = device, selected = false) {
   const action=vi.fn();
@@ -24,7 +23,7 @@ function setup(d = device, selected = false) {
     const [shown,setShown]=useState(d);
     const send=(...args:unknown[])=>{action(...args);setShown({...d});};
     return <OinkProvider defaultMotion="reduced"><DeviceList devices={[shown]} selectedId={id} onSelect={setId}
-      onToggle={send} onSpeaker={send} onMicrophone={send} onGrantPermission={send} collapsed={false}/></OinkProvider>;
+      onToggle={send} onSpeaker={send} onGrantPermission={send} collapsed={false}/></OinkProvider>;
   }
   return {...render(<Harness/>),action};
 }
@@ -51,7 +50,7 @@ it.each(['mouse','keyboard','speaker'])('preserves immediate %s double click and
   expect(second.action).toHaveBeenCalledTimes(1);
 });
 it.each([0,1])('selects when status icon %i opens a permission action', index => {
-  const {container,action}=setup({...device,inputPermissionMissing:true,microphone:{...device.microphone!,permissionGranted:false}});
+  const {container,action}=setup({...device,inputPermissionMissing:true});
   fireEvent.click(container.querySelectorAll('.dev-ico')[index]);
   expect(container.querySelector('[data-current]')).not.toBeNull();
   expect(action).toHaveBeenCalledTimes(1);
@@ -78,7 +77,7 @@ it.each(['mouse','keyboard','speaker'])('keeps an already selected device select
   function Harness() {
     const [id,setId]=useState<string|null>(device.id);
     return <OinkProvider defaultMotion="reduced"><DeviceList devices={[device]} selectedId={id} onSelect={x=>setId(p=>p===x?null:x)}
-      onToggle={action} onSpeaker={action} onMicrophone={action} onGrantPermission={action} collapsed={false}/></OinkProvider>;
+      onToggle={action} onSpeaker={action} onGrantPermission={action} collapsed={false}/></OinkProvider>;
   }
   const {container}=render(<Harness/>);
   const icon=container.querySelectorAll('.dev-ico')[['mouse','keyboard','speaker'].indexOf(kind)];

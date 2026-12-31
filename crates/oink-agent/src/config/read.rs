@@ -119,11 +119,7 @@ impl Reader {
             "settings.theme_accent" => {
                 serde_json::to_value(self.object(value, super::ThemeAccent::default(), path)).unwrap()
             }
-            "settings.routing.damping" => {
-                serde_json::to_value(self.object(value, oink_routing::damping::DampingConfig::default(), path)).unwrap()
-            }
             "settings.hotkeys" => self.hotkeys(value, path),
-            "settings.routing.damping.rules" => self.entries::<oink_routing::damping::DampingRule>(value, path),
             _ => value,
         }
     }

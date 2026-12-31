@@ -268,11 +268,6 @@ impl Harness {
         });
         (write, motion)
     }
-    fn settle_clip_check(&mut self) {
-        if self.driver.adapter.router().system_clip_recheck_pending() {
-            self.poll();
-        }
-    }
     fn poll(&mut self) {
         self.driver.poll(Instant::now());
     }
@@ -1206,7 +1201,6 @@ fn config_geometry_and_input_pair_availability_commute() {
                     time_us: 0,
                     cursor: Some(Point::new(999., 500.)),
                 });
-                h.settle_clip_check();
                 if h.driver.adapter.router().focus().holder == peer() {
                     break;
                 }
@@ -2067,7 +2061,6 @@ fn cursor_clip_local_callback_defers_native_query_and_retries_without_spinning()
     let mut router = Router::new(config, Arc::new(h.driver.layout.topology.clone()));
     router.set_local_displays(vec![fixture_display()]);
     router.set_cursor(Point::new(999., 300.));
-    router.enable_system_clip_recheck(true);
     h.driver.adapter = Adapter::new(router);
     let reads = backend.system_clip_reads();
     h.driver.event(&CapturedEvent {
@@ -2082,15 +2075,11 @@ fn cursor_clip_local_callback_defers_native_query_and_retries_without_spinning()
         reads,
         "low-level event must not query ClipCursor"
     );
-    assert!(h.driver.adapter.router().system_clip_recheck_pending());
     backend.fail_system_clip();
     h.driver.refresh_system_cursor_clip();
-    assert!(h.driver.adapter.router().system_clip_recheck_pending());
-    assert!(h.driver.input_deadline().unwrap() > h.driver.now);
     backend.set_system_clip(Some(Rect::new(200., 100., 400., 300.)));
     h.driver.refresh_system_cursor_clip();
     assert_eq!(backend.system_clip_reads(), reads + 2);
-    assert!(!h.driver.adapter.router().system_clip_recheck_pending());
     assert_eq!(h.driver.adapter.router().local_pointer(), Some(Point::new(599., 300.)));
 }
 

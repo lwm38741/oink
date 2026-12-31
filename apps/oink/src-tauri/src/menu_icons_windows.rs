@@ -54,8 +54,6 @@ pub enum Icon {
     Pause,
     Resume,
     Quit,
-    HideScreens,
-    ShowScreens,
 }
 impl Icon {
     pub fn for_id(id: &str) -> Option<Self> {
@@ -70,8 +68,6 @@ impl Icon {
             "pause" => Self::Pause,
             "resume" => Self::Resume,
             "quit" => Self::Quit,
-            "hide-screens" => Self::HideScreens,
-            "show-screens" => Self::ShowScreens,
             _ => return None,
         })
     }
@@ -87,8 +83,6 @@ impl Icon {
             Self::Pause => include_str!("../icons/menu/pause.svg"),
             Self::Resume => include_str!("../icons/menu/resume.svg"),
             Self::Quit => include_str!("../icons/menu/quit.svg"),
-            Self::HideScreens => include_str!("../icons/menu/hide-screens.svg"),
-            Self::ShowScreens => include_str!("../icons/menu/show-screens.svg"),
         }
     }
 }
@@ -166,8 +160,6 @@ mod tests {
             "pause",
             "resume",
             "quit",
-            "hide-screens",
-            "show-screens",
         ] {
             for edge in [16, 20, 24, 32, 48] {
                 let bytes = rasterize(

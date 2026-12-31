@@ -234,18 +234,7 @@ mod tests {
                     before,
                     "permission projection blocked the drag command owner on COM/SCM queries"
                 );
-                assert!(
-                    items
-                        .iter()
-                        .filter(|item| item.kind != crate::api::PermissionKind::Microphone)
-                        .all(|item| item.state == PermissionState::NotDetermined)
-                );
-                let microphone = items
-                    .iter()
-                    .find(|item| item.kind == crate::api::PermissionKind::Microphone)
-                    .unwrap();
-                assert_eq!(microphone.state, PermissionState::Granted);
-                assert!(!microphone.required);
+                assert!(items.iter().all(|item| item.state == PermissionState::NotDetermined));
                 node.inner
                     .windows_access
                     .publish(crate::windows_permissions::Observation {

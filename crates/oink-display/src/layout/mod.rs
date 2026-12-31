@@ -13,20 +13,14 @@ use std::collections::BTreeMap;
 mod arrange;
 mod edit;
 pub mod facing;
-mod portal;
 mod topology;
-mod trigger;
 mod view;
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod trigger_tests;
 
 pub use arrange::{estimate_reference_extent, plausible_reference_extent};
-pub use portal::{EdgeInfo, Segment, SegmentKind};
-pub use topology::{PortalExit, StepResult, Topology};
-pub use trigger::TriggerZone;
+pub use topology::Topology;
 pub use view::{LayoutView, ScreenView};
 
 /// 一块屏幕：`(设备 ID, DisplayInfo.key)`。

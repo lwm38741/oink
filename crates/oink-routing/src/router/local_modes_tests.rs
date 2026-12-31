@@ -106,7 +106,7 @@ fn mouse_local_restores_last_local_cursor_and_never_claims_focus() {
     assert_eq!(r.holder, PEER);
 }
 #[test]
-fn local_mouse_edges_and_held_drag_never_handoff_but_remote_motion_can() {
+fn local_mouse_and_remote_motion_wait_for_explicit_switch() {
     let mut r = router(false);
     let mut layout = crate::SimpleLayout::new();
     for (device, x) in [(ME, 0.), (PEER, 250.)] {
@@ -161,7 +161,8 @@ fn local_mouse_edges_and_held_drag_never_handoff_but_remote_motion_can() {
             break;
         }
     }
-    assert_eq!(r.holder, PEER, "an incoming shared source can still cross the portal");
+    assert_eq!(r.holder, ME);
+    r.move_pointer_to(PEER).unwrap();
     assert!(
         r.out
             .iter()

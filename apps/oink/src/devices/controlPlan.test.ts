@@ -9,10 +9,9 @@ describe('refusalFor', () => {
     expect(refusalFor({ kind: 'unavailable', reason: 'not_member' }, exit)).toBe('not_member');
     expect(refusalFor({ kind: 'unavailable', reason: 'state_unknown' }, exit)).toBe('state_conflict');
     expect(refusalFor({ kind: 'unavailable', reason: 'remote_fault' }, { kind: 'card', resource: 'screen', desired: 'shared' })).toBe('resource_fault');
-    expect(refusalFor({ kind: 'unavailable', reason: 'state_stale' }, { kind: 'microphone', mode: 'source' })).toBe('state_conflict');
+    expect(refusalFor({ kind: 'unavailable', reason: 'state_stale' }, exit)).toBe('state_conflict');
   });
   it('keeps the per-kind fallback when the card offers no action at all', () => {
     expect(refusalFor(null, { kind: 'speaker', mode: 'exit' })).toBe('unsupported');
-    expect(refusalFor(undefined, { kind: 'microphone', mode: 'receiver' })).toBe('state_conflict');
   });
 });

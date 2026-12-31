@@ -74,9 +74,3 @@ it('does not disable or remount audio controls when another device resource chan
   expect(button.disabled).toBe(false);
   expect(container.querySelector('[role="slider"]')?.getAttribute('aria-disabled')).toBeNull();
 });
-
-it.each([false,true])('keeps microphone controls enabled while its mute state changes (%s)', muted => {
-  const d:Device={...device,microphone:{mode:'source',permissionGranted:true,virtualReady:true,volume:100,muted,canSetVolume:true}};
-  const {container}=render(<OinkProvider><VolumeRow d={d} microphone open tabbable onSpeaker={()=>{}}/></OinkProvider>);
-  expect(container.querySelector('button')!.disabled).toBe(false);
-});

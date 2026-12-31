@@ -34,7 +34,6 @@ const PROBLEMS: Record<string, MessageKey> = {
   cleanup_failed: '清理未完成',
   unsupported: '不支持此操作',
   backend_failed: '后台服务异常',
-  microphone_loopback: '请在来源设备选择硬件麦克风，不能共享虚拟回环输入',
   unavailable: '连不上 Oink 后台',
   outcome_unknown: '无法确认结果',
   stale_revision: '设备状态已变化，请重试',

@@ -108,8 +108,6 @@ export const SECTIONS: SectionMeta[] = [
                 }, get desc() {
                     return tr('音频发送到其他设备时，本机扬声器/耳机保持播放');
                 }, get keywords() { return tr('转发 声音 本机'); } },
-            { id: 'virtualMicrophone', get label() { return tr('虚拟麦克风'); }, get keywords() { return tr('麦克风'); } },
-            { id: 'microphoneInput', get label() { return tr('共享的麦克风'); }, get desc() { return tr('选择本机共享到其他设备的麦克风'); }, get keywords() { return tr('麦克风 输入 录音 来源 系统默认'); } },
         ],
     },
     {
@@ -142,7 +140,6 @@ export const SECTIONS: SectionMeta[] = [
                 }, get desc() {
                     return tr('用于发现和连接局域网设备');
                 }, get keywords() { return tr('权限 网络 局域网 隐私'); } },
-            { id: 'microphonePermission', get label() { return tr('麦克风'); }, get desc() { return tr('将本机麦克风共享给其他设备；仅在使用时采集'); } },
             { id: 'perm-audio', get label() {
                     return tr('系统音频录制');
                 }, get desc() {

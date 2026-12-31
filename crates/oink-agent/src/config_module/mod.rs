@@ -300,19 +300,6 @@ impl ConfigModule {
     ) -> ApiResult<u64> {
         self.call(move |owner| owner.publish_owner(preferences, pause))
     }
-    pub fn publish_local_microphone(
-        &self,
-        observation: dto::MicrophoneObservation,
-        watermark: Option<dto::AudioExitClaim>,
-    ) -> ApiResult<u64> {
-        self.call(move |owner| {
-            owner
-                .local
-                .microphone(observation, watermark)
-                .map_err(runtime::internal)?;
-            owner.publish_facts()
-        })
-    }
     pub fn publish_local_audio(
         &self,
         permission: dto::CapturePermission,

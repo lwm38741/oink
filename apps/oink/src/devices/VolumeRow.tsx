@@ -16,46 +16,40 @@ export type SpeakerAction = {
 } | {
     type: 'mute';
 };
-export type MicrophoneAction = SpeakerAction | 'receive' | 'install' | 'shared' | 'local';
 export const hasVolume = (d: Device) =>
     (d.speaker.mode === 'forwarding' || d.speaker.mode === 'exit') &&
     d.speaker.volumeKnown !== false && d.speaker.mutedKnown !== false &&
     Number.isFinite(d.speaker.volume);
 export const speakerMax = (d: Device) => (d.speaker.mode === 'exit' ? 100 : 200);
-export function VolumeRow({ d, open, tabbable, disabled = false, onSpeaker, microphone = false }: {
+export function VolumeRow({ d, open, tabbable, disabled = false, onSpeaker }: {
     d: Device;
-    microphone?: boolean;
     open: boolean;
     tabbable: boolean;
     disabled?: boolean;
     onSpeaker: (a: SpeakerAction) => void;
 }) {
-    const sp = microphone ? {
-        mode: 'forwarding' as const, volume: d.microphone?.volume ?? 0,
-        muted: d.microphone?.muted ?? false, canSetVolume: d.microphone?.canSetVolume ?? false,
-        volumeKnown: true, mutedKnown: true,
-    } : d.speaker;
+    const sp = d.speaker;
     disabled = disabled || sp.canSetVolume === false || sp.volumeKnown === false || sp.mutedKnown === false;
     const live = sp.mode === 'forwarding' || sp.mode === 'exit';
     const exit = sp.mode === 'exit';
-    const max = microphone ? 200 : speakerMax(d);
+    const max = speakerMax(d);
     const [armed, setArmed] = useState(false);
     useEffect(() => {
         const r = requestAnimationFrame(() => setArmed(true));
         const t = window.setTimeout(() => setArmed(true), 50);
         return () => { cancelAnimationFrame(r); window.clearTimeout(t); };
     }, []);
-    if (microphone ? d.microphone?.mode !== 'source' : !hasVolume(d)) return null;
+    if (!hasVolume(d)) return null;
     const shown = open && live && armed;
     return (<div className="dev__vol" data-open={shown ? '' : undefined} aria-hidden={!shown || undefined} ref={(el) => { if (el)
         el.inert = !shown; }}>
       <div>
         
-        <div className="vol" data-tone={exit || microphone ? 'accent' : 'good'} role="group" aria-label={microphone ? tr('{0} 的麦克风音量', d.name) : tr('{0} 的音频输出音量', d.name)}>
+        <div className="vol" data-tone={exit ? 'accent' : 'good'} role="group" aria-label={tr('{0} 的音频输出音量', d.name)}>
           <Tooltip interactive={false} content={sp.muted ? tr('取消静音') : tr('静音')}>
             <Button variant="ghost" size="sm" iconOnly className="vol__btn" aria-label={sp.muted ? tr('取消静音') : tr('静音')} aria-pressed={sp.muted} tabIndex={tabbable ? undefined : -1} disabled={disabled} onClick={() => onSpeaker({ type: 'mute' })}>
               <span className="vol__glyph" aria-hidden>
-                <Glyph name={microphone ? "microphone" : "speaker"} waves={3} muted={sp.muted}/>
+                <Glyph name={"speaker"} waves={3} muted={sp.muted}/>
                 {sp.muted && <Badge name="mute"/>}
               </span>
             </Button>

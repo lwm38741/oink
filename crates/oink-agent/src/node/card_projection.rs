@@ -36,7 +36,6 @@ impl Node {
                 screen_shared: vec![],
                 focus,
                 exit_baseline: false,
-                microphone_resolution: Default::default(),
                 local_exit_selection_ready: false,
                 selected_exit: None,
                 exit_claim: None,
@@ -129,12 +128,6 @@ impl Node {
             screen_shared: screen_shared.into_iter().collect(),
             focus,
             exit_baseline,
-            microphone_resolution: self
-                .inner
-                .audio
-                .get()
-                .map(|audio| audio.status().microphone_resolution)
-                .unwrap_or_default(),
             local_exit_selection_ready,
             selected_exit,
             exit_claim,

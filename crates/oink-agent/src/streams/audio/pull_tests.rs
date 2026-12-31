@@ -6,7 +6,7 @@ use oink_audio::{
     sink::Simulator,
 };
 use oink_foundation::snapshot::Snapshot;
-use oink_network::link::testing::{partitioned_datagram_pair, post_datagram_at};
+use oink_network::link::testing::{post_datagram_at, realtime_datagram_pair};
 use oink_protocol::frame::StreamTag;
 use std::{sync::Arc, time::Duration};
 
@@ -29,7 +29,7 @@ impl Harness {
         let mut sources = Vec::new();
         for index in 0..count {
             let peer = DeviceId([index as u8 + 1; 32]);
-            let (send, [recv, _]) = partitioned_datagram_pair(
+            let (send, recv) = realtime_datagram_pair(
                 LinkId(1),
                 StreamTag {
                     kind: StreamKind::Audio,
@@ -39,7 +39,7 @@ impl Harness {
                     messages: 64,
                     bytes: 64 * 1100,
                 },
-                [[0x0604, 0x0606], [0x0618, 0x0619]],
+                [0x0604, 0x0606],
             );
             let table = Arc::new(Snapshot::new(ForwardTable {
                 to: vec![],

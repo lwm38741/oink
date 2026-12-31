@@ -90,7 +90,7 @@ export function Signal({ latency, offline }: {
       {offline && <path className="dev-signal__slash" d="M1.5 1.5 12.5 12"/>}
     </svg>);
 }
-export type GlyphName = 'screen' | 'game' | 'mouse' | 'keyboard' | 'speaker' | 'microphone';
+export type GlyphName = 'screen' | 'game' | 'mouse' | 'keyboard' | 'speaker';
 export function Glyph({ name, waves = 0, muted = false }: {
     name: GlyphName;
     waves?: number;
@@ -119,12 +119,9 @@ export function Glyph({ name, waves = 0, muted = false }: {
           <rect x="1.2" y="3.7" width="13.6" height="8.6" rx="1.7"/>
           <path d="M4 6.7h.01M6.7 6.7h.01M9.3 6.7h.01M12 6.7h.01M5.2 9.4h5.6"/>
         </svg>);
-        case 'microphone':
-            // Match the mouse silhouette bounds (7.6 × 12.6) in the shared 16px viewport.
-            return <svg viewBox="0 0 16 16" aria-hidden><rect x="5.7" y="1.7" width="4.6" height="8" rx="2.3"/><path d="M4.2 7.4v.7a3.8 3.8 0 0 0 7.6 0v-.7M8 11.9v2.4M5.9 14.3h4.2"/></svg>;
         case 'speaker': {
             // Muted keeps the level visible but dimmed; the caller swaps the corner
-            // badge for a cross (Badge 'mute'), the same rule as the microphone.
+            // badge for a cross (Badge 'mute').
             const arcs = [2.6, 4.4, 6.2, 8].slice(0, waves).map((r) => {
                 const c = 6.6, a = Math.SQRT1_2 * r;
                 return `M${(c + a).toFixed(2)} ${(8 - a).toFixed(2)}A${r} ${r} 0 0 1 ${(c + a).toFixed(2)} ${(8 + a).toFixed(2)}`;
@@ -155,7 +152,6 @@ export function Badge({ name }: {
             body = <><path d="M5 1.2v4.6M3 3.9 5 5.9l2-2"/><path d="M1.6 6.6v1.4h6.8V6.6"/></>;
             break;
         case 'send':
-            // The exit badge ('receive') mirrored: the sharing microphone sends out.
             body = <><path d="M5 5.9V1.3M3 3.3 5 1.3l2 2"/><path d="M1.6 6.6v1.4h6.8V6.6"/></>;
             break;
         case 'mute':

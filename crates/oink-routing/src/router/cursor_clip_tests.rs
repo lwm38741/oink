@@ -63,7 +63,7 @@ fn clip_clamps_virtual_pointer_and_absolute_injection() {
         Output::Inject(InjectEvent::MoveToWithDelta { pos, .. }) if *pos == Point::new(599., 100.))));
 }
 #[test]
-fn clip_suppresses_crossing_then_release_restores_edges() {
+fn clip_release_stays_on_desktop() {
     let mut r = target(false);
     r.set_system_cursor_clip(Some(clip()));
     r.remote_motion(A, -10000., 0., 1);
@@ -72,7 +72,7 @@ fn clip_suppresses_crossing_then_release_restores_edges() {
     assert_eq!(r.system_cursor_clip_status().1, 1);
     r.set_system_cursor_clip(None);
     r.remote_motion(A, -10000., 0., 2);
-    assert_eq!(r.holder, A);
+    assert_eq!(r.holder, B);
 }
 #[test]
 fn clip_spans_system_monitors_and_uses_negative_pixels() {
@@ -119,7 +119,7 @@ fn known_clip_constrains_mac_but_does_not_pin_a_remote_holder() {
     assert_eq!(mac.local_pointer(), Some(Point::new(200., 399.)));
     mac.set_system_cursor_clip(None);
     mac.remote_motion(A, -10000., 0., 2);
-    assert_eq!(mac.holder, A);
+    assert_eq!(mac.holder, B);
     let mut source = target(false);
     source.become_source(1, A);
     source.set_system_cursor_clip(Some(clip()));
@@ -252,39 +252,15 @@ fn clip_intersection_avoids_holes_in_a_multimonitor_desktop() {
 }
 
 #[test]
-fn clip_local_edge_waits_for_fresh_snapshot_outside_callback() {
-    let mut r = target(false);
-    r.enable_system_clip_recheck(true);
-    r.set_cursor(Point::new(0., 400.));
-    r.local_motion(-3., 0., Some(Point::new(0., 400.)), 1);
-    assert_eq!(r.holder, B, "native callback cannot decide against a stale snapshot");
-    assert!(r.system_clip_recheck_pending());
-    r.set_system_cursor_clip(Some(Rect::new(0., 0., 500., 800.)));
-    r.resume_system_clip_motion();
+fn native_monitor_motion_neither_uses_peer_geometry_nor_wraps() {
+    let mut r = target(true);
+    r.set_cursor(Point::new(10., 200.));
+    r.remote_motion(A, -20., 0., 1);
+    assert_eq!(r.pointer.as_ref().unwrap().screen.display, "left");
+    assert_eq!(r.local_pointer(), Some(Point::new(-10., 200.)));
+    r.remote_motion(A, -2000., 0., 2);
     assert_eq!(r.holder, B);
-    r.local_motion(-3., 0., Some(Point::new(0., 400.)), 2);
-    assert!(r.system_clip_recheck_pending());
-    r.set_system_cursor_clip(None);
-    r.resume_system_clip_motion();
-    assert_eq!(r.holder, A, "release is checked before resolving this very edge");
-}
-#[test]
-fn clip_deferred_edge_cannot_survive_emergency() {
-    let mut r = target(false);
-    r.enable_system_clip_recheck(true);
-    r.set_cursor(Point::new(0., 400.));
-    r.local_motion(-3., 0., Some(Point::new(0., 400.)), 1);
-    assert!(r.system_clip_recheck_pending());
-    r.trigger_emergency();
-    assert!(
-        !r.system_clip_recheck_pending(),
-        "pause must disarm the immediate native-loop wake"
-    );
-    r.set_system_cursor_clip(None);
-    r.resume_system_clip_motion();
-    assert_eq!(r.holder, B);
-    assert!(r.paused());
-    assert!(!r.system_clip_recheck_pending());
+    assert_eq!(r.local_pointer(), Some(Point::new(-1000., 200.)));
 }
 
 fn escape_binding(r: &mut Router) {
@@ -298,7 +274,7 @@ fn escape_binding(r: &mut Router) {
 }
 
 #[test]
-fn passive_escape_crosses_observed_clip_edge_only_while_held() {
+fn passive_escape_never_changes_device() {
     for remote in [false, true] {
         for held in [false, true] {
             let mut r = target(false);
@@ -317,7 +293,7 @@ fn passive_escape_crosses_observed_clip_edge_only_while_held() {
             } else {
                 r.local_motion(-0.1, 0., Some(Point::new(1., 400.)), 2);
             }
-            assert_eq!(r.holder, if held { A } else { B }, "remote={remote}, held={held}");
+            assert_eq!(r.holder, B, "remote={remote}, held={held}");
         }
     }
 }
@@ -392,114 +368,16 @@ fn passive_classification_physical_monitor_boundaries() {
 }
 
 #[test]
-fn passive_entry_damping_is_directional_and_clears_on_owner_state_change() {
-    use crate::control::EntryProtection;
-    for state in [
-        EntryProtection {
-            locked: true,
-            ..Default::default()
-        },
-        EntryProtection {
-            game: true,
-            ..Default::default()
-        },
-        EntryProtection {
-            passive_displays: vec!["a".into()],
-            ..Default::default()
-        },
-    ] {
-        let mut r = target(false);
-        r.cfg.settings.damping.platform_profile = crate::damping::DampingProfile::DepthOnly { depth: 0.05 };
-        r.input_message(A, Message::Control(ControlMsg::EntryProtection { state }), 1);
-        r.set_cursor(Point::new(0., 400.));
-        r.local_motion(-0.1, 0., Some(Point::new(0., 400.)), 2);
-        assert_eq!(r.holder, B, "protected destination must damp entry on Windows too");
-        assert!(r.resistance.is_some());
-        r.input_message(
-            A,
-            Message::Control(ControlMsg::EntryProtection {
-                state: EntryProtection::default(),
-            }),
-            3,
-        );
-        assert!(
-            r.resistance.is_none(),
-            "owner state change retires accumulated pressure"
-        );
-        r.local_motion(-0.1, 0., Some(Point::new(0., 400.)), 4);
-        assert_eq!(r.holder, A);
-    }
-    // A protection fact for a different destination monitor cannot damp this portal.
-    let mut r = target(false);
-    r.input_message(
-        A,
-        Message::Control(ControlMsg::EntryProtection {
-            state: EntryProtection {
-                passive_displays: vec!["other".into()],
-                ..Default::default()
-            },
-        }),
-        1,
-    );
-    r.set_cursor(Point::new(0., 400.));
-    r.local_motion(-0.1, 0., Some(Point::new(0., 400.)), 2);
-    assert_eq!(r.holder, A);
-}
-
-#[test]
-fn passive_all_zero_monitor_clip_does_not_block_external_edge() {
+fn passive_all_zero_monitor_clip_stays_local() {
     let mut r = target(false);
     r.set_system_cursor_clip(Some(Rect::new(0., 0., 1000., 800.)));
     r.set_cursor(Point::new(0., 400.));
     r.local_motion(-1., 0., Some(Point::new(0., 400.)), 1);
-    assert_eq!(r.holder, A);
-}
-
-#[test]
-fn passive_entry_damping_accumulates_but_disconnect_retires_it() {
-    use crate::control::EntryProtection;
-    let mut r = target(false);
-    r.cfg.settings.damping.platform_profile = crate::damping::DampingProfile::DepthOnly { depth: 0.05 };
-    r.input_message(
-        A,
-        Message::Control(ControlMsg::EntryProtection {
-            state: EntryProtection {
-                locked: true,
-                ..Default::default()
-            },
-        }),
-        1,
-    );
-    r.set_cursor(Point::new(0., 400.));
-    r.local_motion(-1., 0., Some(Point::new(0., 400.)), 2);
     assert_eq!(r.holder, B);
-    r.local_motion(-100., 0., Some(Point::new(0., 400.)), 3);
-    assert_eq!(r.holder, A, "existing Dock depth threshold must be usable");
-
-    let mut r = target(false);
-    r.input_message(
-        A,
-        Message::Control(ControlMsg::EntryProtection {
-            state: EntryProtection {
-                game: true,
-                ..Default::default()
-            },
-        }),
-        1,
-    );
-    r.set_cursor(Point::new(0., 400.));
-    r.local_motion(-0.1, 0., Some(Point::new(0., 400.)), 2);
-    assert!(r.resistance.is_some());
-    r.test_disconnect(A, 3);
-    r.test_connect(A, 4);
-    r.peers.get_mut(&A).unwrap().focus_ready = true;
-    r.set_cursor(Point::new(0., 400.));
-    r.local_motion(-0.1, 0., Some(Point::new(0., 400.)), 5);
-    assert_eq!(r.holder, A, "no protection state from retired stream");
 }
 
 #[test]
-fn passive_game_escape_uses_fresh_edge_readback_without_extra_pressure() {
+fn passive_game_escape_uses_local_desktop_only() {
     for clip in [None, Some(Rect::new(1., 1., 998., 798.))] {
         for held in [false, true] {
             for at_edge in [false, true] {
@@ -519,11 +397,7 @@ fn passive_game_escape_uses_fresh_edge_readback_without_extra_pressure() {
                     panic!()
                 };
                 r.receive_relative(A, epoch, generation, 1, -0.1, 0.);
-                assert_eq!(
-                    r.holder,
-                    if held && at_edge { A } else { B },
-                    "clip={clip:?}, held={held}, at_edge={at_edge}"
-                );
+                assert_eq!(r.holder, B, "clip={clip:?}, held={held}, at_edge={at_edge}");
             }
         }
     }
@@ -556,52 +430,6 @@ fn passive_game_escape_cannot_use_release_or_old_readback_or_ordinary_confinemen
         };
         r.receive_relative(A, epoch, generation, 1, -1000., 0.);
         assert_eq!(r.holder, B, "{reason}");
-    }
-}
-
-#[test]
-fn passive_escape_bypasses_all_entry_and_manual_damping() {
-    use crate::{
-        control::EntryProtection,
-        damping::{DampingConfig, DampingProfile, DampingRule, DampingSegment},
-    };
-    for held in [false, true] {
-        let mut r = target(false);
-        escape_binding(&mut r);
-        r.cfg.settings.damping = DampingConfig {
-            platform_profile: DampingProfile::DepthOnly { depth: 1000. },
-            rules: vec![DampingRule {
-                segment: DampingSegment {
-                    source: None,
-                    target: None,
-                    display: None,
-                    edge: oink_foundation::input::ScreenEdge::Left,
-                    start: 0.,
-                    end: 1.,
-                },
-                profile: DampingProfile::DepthOnly { depth: 1000. },
-            }],
-        };
-        r.input_message(
-            A,
-            Message::Control(ControlMsg::EntryProtection {
-                state: EntryProtection {
-                    locked: true,
-                    game: true,
-                    passive_displays: vec!["a".into()],
-                },
-            }),
-            1,
-        );
-        r.set_cursor(Point::new(0., 400.));
-        if held {
-            key(&mut r, KeyCode::LEFT_ALT, 2);
-        }
-        r.local_motion(-0.1, 0., Some(Point::new(0., 400.)), 3);
-        assert_eq!(r.holder, if held { A } else { B });
-        if held {
-            assert!(r.resistance.is_none());
-        }
     }
 }
 
@@ -752,47 +580,9 @@ fn passive_escape_all_four_physical_edges_and_local_game_mode() {
                 }
                 key(&mut r, key_code, 1);
                 r.local_motion(delta.0, delta.1, Some(point), 2);
-                assert_eq!(r.holder, A, "point={point:?}, game={game}, key={key_code:?}");
+                assert_eq!(r.holder, B, "point={point:?}, game={game}, key={key_code:?}");
             }
         }
-    }
-}
-
-#[test]
-fn held_escape_from_either_keyboard_skips_damping_for_both_mice() {
-    use oink_foundation::input::{EdgeResistanceRegion, ScreenEdge};
-    for remote in [false, true] {
-        let mut r = target(false);
-        r.cfg.os = Os::MacOS;
-        escape_binding(&mut r);
-        r.cfg.settings.damping.platform_profile = crate::damping::DampingProfile::DepthOnly { depth: 1000. };
-        r.set_edge_resistance_regions(vec![EdgeResistanceRegion {
-            display: "main".into(),
-            edges: vec![ScreenEdge::Left],
-            corners: vec![],
-        }]);
-        r.set_cursor(Point::new(0., 400.));
-        let at = r.pointer.clone().unwrap();
-        let dst = ScreenPos::new(ScreenId::new(A, "a"), Point::new(999., 400.));
-        let origin = if remote { A } else { B };
-        assert!(!r.push_resistance(origin, &at, None, &dst, (-1., 0.), 1));
-        assert!(r.resistance.is_some());
-        if remote {
-            r.input_message(A, Message::Control(ControlMsg::LockEscape { held: true }), 2);
-        } else {
-            key(&mut r, KeyCode::RIGHT_ALT, 2);
-        }
-        assert!(r.resistance.is_none());
-        assert!(r.push_resistance(origin, &at, None, &dst, (-0.1, 0.), 3));
-        assert!(r.push_gap_resistance(origin, &at, &at, (-0.1, 0.), 3));
-        assert!(r.resistance.is_none());
-        let other = if remote { B } else { A };
-        assert!(r.push_resistance(other, &at, None, &dst, (-0.1, 0.), 4));
-        assert!(r.push_gap_resistance(other, &at, &at, (-0.1, 0.), 4));
-        assert!(
-            r.resistance.is_none(),
-            "the shared keyboard gate applies to either mouse"
-        );
     }
 }
 
@@ -810,30 +600,7 @@ fn passive_game_sample_is_consumed_once_even_for_rejected_relative_packet() {
     assert_eq!(r.holder, B, "old edge sample cannot survive a rejected packet");
     r.reconcile_game_escape_snapshot(A, Some(Point::new(0., 400.)), Some(None));
     r.receive_relative(A, epoch, generation, 2, -1.1, 0.);
-    assert_eq!(r.holder, A);
-}
-
-#[test]
-fn remote_keyboard_escape_retires_local_mouse_pressure() {
-    let mut r = target(false);
-    escape_binding(&mut r);
-    r.input_message(
-        A,
-        Message::Control(ControlMsg::EntryProtection {
-            state: crate::control::EntryProtection {
-                locked: true,
-                ..Default::default()
-            },
-        }),
-        1,
-    );
-    r.set_cursor(Point::new(0., 400.));
-    r.local_motion(-0.1, 0., Some(Point::new(0., 400.)), 2);
-    assert!(r.resistance.is_some());
-    r.input_message(A, Message::Control(ControlMsg::LockEscape { held: true }), 3);
-    assert!(r.resistance.is_none(), "remote keyboard clears local mouse damping");
-    key(&mut r, KeyCode::LEFT_ALT, 4);
-    assert!(r.resistance.is_none());
+    assert_eq!(r.holder, B);
 }
 
 #[test]

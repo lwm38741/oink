@@ -13,7 +13,7 @@ vi.mock('../permissions/PermissionHint', async original => {
 });
 const base: Device = { id: 'device', name: 'Device', group: 'self', os: 'mac', ip: '', port: 0, latency: 1, lastSeen: null,
   cursor: 'local', screen: 'shared', mouse: 'shared', keyboard: 'shared',  gameMode: null, speaker: { mode: 'unused', volume: 100, muted: false },
-  microphone: { mode: 'idle', volume: 100, muted: false, permissionGranted: true, virtualReady: true, canSetVolume: false } };
+  };
 beforeEach(() => {
   setLanguage('en'); vi.clearAllMocks();
   Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
@@ -30,7 +30,7 @@ const cases = [
 it.each(cases.flatMap(c => [true, false].filter(local => local || c.patch.mouse !== 'fault').map(local => ({ ...c, local }))))('device row $kind local=$local uses the shared hint for its icon and action', async ({ kind, patch, target, local }) => {
   const grant = vi.fn(), toggle = vi.fn(), microphone = vi.fn();
   const { container } = render(<OinkProvider defaultMotion="reduced"><DeviceItem d={{ ...base, ...patch, group: local ? 'self' : 'online' }} now={0} selected={false} collapsed={false}
-    onSelect={() => {}} onGrantAccessibility={grant} onGrantPermission={grant} onToggle={toggle} onMicrophone={microphone}/></OinkProvider>);
+    onSelect={() => {}} onGrantAccessibility={grant} onGrantPermission={grant} onToggle={toggle}/></OinkProvider>);
   expect(vi.mocked(PermissionHint).mock.calls.some(([props]) => props.kind === kind && props.local === local)).toBe(true);
   const icon = container.querySelector<HTMLElement>(target)!;
   fireEvent.pointerEnter(icon, { pointerType: 'mouse' });
@@ -41,7 +41,7 @@ it.each(cases.flatMap(c => [true, false].filter(local => local || c.patch.mouse 
     expect(link).not.toBeNull();
     fireEvent.click(link!);
     fireEvent.click(icon, { detail: 0 });
-    const action = kind === 'virtual_microphone' ? microphone : kind === 'permissions' ? toggle : grant;
+    const action = kind === 'permissions' ? toggle : grant;
     expect(action).toHaveBeenCalledTimes(2);
   } else {
     expect(icon.tagName).toBe('SPAN');
@@ -53,14 +53,14 @@ it.each(cases.flatMap(c => [true, false].filter(local => local || c.patch.mouse 
 
 it.each([true, false])('input-device menus use the shared hint for both permissions, local=%s', async local => {
   const grant = vi.fn(), noop = () => {};
-  const props = { devices: [{ ...base, group: local ? 'self' : 'online', inputPermissionMissing: true, microphone: { ...base.microphone!, permissionGranted: false } }],
-    requests: [], nearby: [], onGrantPermission: grant, onShare: noop, onScreensHidden: noop, onGameMode: noop, onPause: noop, onLeave: noop,
+  const props = { devices: [{ ...base, group: local ? 'self' : 'online', inputPermissionMissing: true }],
+    requests: [], nearby: [], onGrantPermission: grant, onShare: noop, onGameMode: noop, onPause: noop, onLeave: noop,
     onEditAddress: noop, onShowWindow: noop, onQuit: noop, onSpeaker: noop, onAccept: noop, onReject: noop, onPair: noop } satisfies Omit<SideContextMenuProps, 'children'>;
   render(<OinkProvider defaultMotion="reduced"><SideContextMenu {...props}><button data-ctx="device:device">Target</button></SideContextMenu></OinkProvider>);
   fireEvent.contextMenu(screen.getByText('Target'));
   const inputs = await screen.findByRole('menuitem', { name: 'Input devices' });
   inputs.focus(); fireEvent.keyDown(inputs, { key: 'ArrowRight' });
-  await screen.findByText('Microphone');
+  await screen.findAllByRole('radio');
   for (const [index, kind] of ['input_monitoring', 'input_monitoring'].entries()) {
     expect(vi.mocked(PermissionHint).mock.calls.some(([props]) => props.kind === kind && props.local === local)).toBe(true);
     const control = document.querySelectorAll('.devmenu__permission')[index];
@@ -73,13 +73,4 @@ it.each([true, false])('input-device menus use the shared hint for both permissi
     fireEvent.pointerLeave(control, { pointerType: 'mouse' });
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
   }
-});
-
-it.each([true,false])('missing microphone setup adds no hidden status actions (local=%s)',local=>{
-  const grant=vi.fn(),mic=vi.fn();
-  const {container}=render(<OinkProvider><DeviceItem d={{...base,group:local?'self':'online',microphone:{...base.microphone!,mode:'muted',virtualReady:false,permissionGranted:false}}} now={0} selected={false} collapsed={false} onSelect={()=>{}} onMicrophone={mic} onGrantPermission={grant}/></OinkProvider>);
-  expect(Array.from(container.querySelectorAll('.dev-ico'),el=>el.getAttribute('data-glyph'))).toEqual(['mouse','keyboard','speaker']);
-  expect(container.querySelector('[aria-label*="Microphone"]')).toBeNull();
-  expect(grant).not.toHaveBeenCalled();
-  expect(mic).not.toHaveBeenCalled();
 });

@@ -213,24 +213,6 @@ impl Facts {
             Ok(())
         })
     }
-    pub fn microphone(
-        &mut self,
-        observation: dto::MicrophoneObservation,
-        watermark: Option<dto::AudioExitClaim>,
-    ) -> v1::Result<bool> {
-        self.edit(|raw| {
-            let mut resources = raw
-                .get(&16)
-                .map(RawValue::as_map)
-                .transpose()?
-                .cloned()
-                .unwrap_or_default();
-            resources.insert(8, observation.write());
-            raw.insert(16, RawValue::Map(resources));
-            raw.insert(24, watermark.write());
-            Ok(())
-        })
-    }
     pub fn audio(
         &mut self,
         permission: dto::CapturePermission,

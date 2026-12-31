@@ -109,25 +109,22 @@ describe('offline device row', () => {
     expect(container.querySelector('.dev__seen')?.textContent).toBe(language === 'en' ? 'Last seen Unknown' : '上次在线 未知');
   });
 
-  it.each(['en', 'zh-Hans'] as const)('offers whole-device hiding, edit IP and removal for an offline device in %s', async language => {
+  it.each(['en', 'zh-Hans'] as const)('offers only edit IP and removal for an offline device in %s', async language => {
     setLanguage(language);
     const now = new Date(2026, 5, 15, 12).getTime();
     vi.spyOn(Date, 'now').mockReturnValue(now);
     const noop = () => {};
-    const hide = vi.fn();
     render(<OinkProvider defaultMotion="reduced"><SideContextMenu
       devices={[{...device, group:'offline', lastSeen:now - 3_600_000}]} requests={[]} nearby={[]}
       onShare={noop} onGameMode={noop} onPause={noop} onLeave={noop} onEditAddress={noop}
-      onShowWindow={noop} onQuit={noop} onSpeaker={noop} onScreensHidden={hide}
+      onShowWindow={noop} onQuit={noop} onSpeaker={noop}
       onAccept={noop} onReject={noop} onPair={noop}
     ><button data-ctx="device:remote">Open device menu</button></SideContextMenu></OinkProvider>);
     fireEvent.contextMenu(screen.getByRole('button', {name:'Open device menu'}));
     expect(await screen.findByRole('menuitem', {name:language === 'en' ? 'Edit IP' : '编辑 IP'})).toBeTruthy();
-    expect(screen.getAllByRole('menuitem')).toHaveLength(3);
-    const hidden = screen.getByRole('menuitem', {name: language === 'en' ? 'Hide all screens' : '隐藏全部屏幕'});
+    expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+    expect(screen.queryByRole('menuitem', {name: language === 'en' ? 'Hide all screens' : '隐藏全部屏幕'})).toBeNull();
     expect(screen.queryByText(language === 'en' ? 'Last seen 1 hour ago' : '上次在线 1 小时前')).toBeNull();
-    fireEvent.click(hidden);
-    expect(hide).toHaveBeenCalledExactlyOnceWith('remote', true);
   });
 });
 
@@ -166,20 +163,6 @@ describe('local audio icon', () => {
 
 });
 
-describe('hidden screens mark', () => {
-  it.each(['en', 'zh-Hans'] as const)('marks a device with hidden screens next to its name in %s', language => {
-    setLanguage(language);
-    const row = (hiddenScreens: number, group: Device['group'] = 'online') => <OinkProvider><DeviceItem d={{...device, unknown:false, group, screen:'shared'}} hiddenScreens={hiddenScreens} now={0} selected={false} collapsed={false} onSelect={()=>{}}/></OinkProvider>;
-    const {container, rerender} = render(row(0));
-    expect(container.querySelector('.dev__hidden')).toBeNull();
-    rerender(row(1));
-    expect(container.querySelector('.dev__title .dev__hidden')?.getAttribute('aria-label')).toBe(language === 'en' ? '1 screen hidden' : '1 块屏幕已隐藏');
-    rerender(row(2, 'offline'));
-    expect(container.querySelector('.dev__title .dev__hidden')?.getAttribute('aria-label')).toBe(language === 'en' ? '2 screens hidden' : '2 块屏幕已隐藏');
-  });
-});
-
-
 describe('Accessibility permission indicator',()=>{
   const tips = {
     en:['Accessibility permission missing, grant access','Accessibility permission missing'],
@@ -191,7 +174,7 @@ describe('Accessibility permission indicator',()=>{
     setLanguage(language);
     const grant=vi.fn(), select=vi.fn();
     const row=(local:boolean,missing=true)=><OinkProvider><DeviceItem d={{...device,os:'mac',group:local?'self':'online',accessibilityMissing:missing}}
-      now={0} selected={false} collapsed={false} onSelect={select} onGrantAccessibility={grant} hiddenScreens={2}/></OinkProvider>;
+      now={0} selected={false} collapsed={false} onSelect={select} onGrantAccessibility={grant}/></OinkProvider>;
     const {container,rerender}=render(row(true));
     const local=screen.getByRole('button',{name:tips[language][0]});
     expect(container.querySelector('.dev__title')?.children[1]).toBe(local);
@@ -208,7 +191,7 @@ describe('Accessibility permission indicator',()=>{
     expect(grant).toHaveBeenCalledTimes(1);
     rerender(row(false,false));
     expect(container.querySelector('.dev__accessibility')).toBeNull();
-    expect(container.querySelector('.dev__hidden')).not.toBeNull();
+    expect(container.querySelector('.dev__hidden')).toBeNull();
   });
   it.each([true,false])('shows the actual hover tooltip for local=%s',async local=>{
     vi.useFakeTimers();
@@ -221,27 +204,6 @@ describe('Accessibility permission indicator',()=>{
       await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
       expect(screen.getByRole('tooltip').textContent).toBe(tips.en[local?0:1]);
     } finally { cleanup();vi.useRealTimers(); }
-  });
-});
-
-describe('microphone controls and explicit volume expansion',()=>{
-  const source:Device={...device,unknown:false,speaker:{mode:'forwarding',volume:100,muted:false},
-    microphone:{mode:'source',volume:100,muted:false,permissionGranted:true,virtualReady:true,canSetVolume:true}};
-  it('selection displays speaker above microphone, and deselection collapses both',async()=>{
-    const row=(selected:boolean)=><OinkProvider><DeviceItem d={source} now={0} selected={selected} collapsed={false} onSelect={()=>{}} onSpeaker={()=>{}} onMicrophone={()=>{}}/></OinkProvider>;
-    const {container,rerender}=render(row(true));
-    await waitFor(()=>expect(container.querySelectorAll('.dev__vol[data-open]')).toHaveLength(2));
-    expect(screen.getAllByRole('group').map(e=>e.getAttribute('aria-label'))).toEqual(['Audio output volume for Remote','Microphone volume for Remote']);
-    expect(screen.getAllByRole('slider').map(e=>e.getAttribute('aria-valuemax'))).toEqual(['200','200']);
-    rerender(row(false));
-    expect(container.querySelectorAll('.dev__vol[data-open]')).toHaveLength(0);
-  });
-  it.each(['receiver','muted','unavailable'] as const)('omits the %s microphone shortcut without opening volume',mode=>{
-    const action=vi.fn();
-    const {container}=render(<OinkProvider><DeviceItem d={{...source,group:mode==='unavailable'?'self':'online',microphone:{...source.microphone!,mode}}} now={0} selected collapsed={false} onSelect={()=>{}} onMicrophone={action}/></OinkProvider>);
-    expect(screen.queryByRole('button',{name:/Microphone:/})).toBeNull();
-    expect(action).not.toHaveBeenCalled();
-    expect(container.querySelectorAll('.dev__vol[data-open]')).toHaveLength(0);
   });
 });
 
@@ -295,14 +257,6 @@ describe('immediate audio status actions', () => {
       fireEvent.click(icon,{detail:0}); // native keyboard activation (Enter/Space)
       expect(muteFirst?mute:toggle).toHaveBeenCalledTimes(muteFirst?2:4);
     } finally { vi.useRealTimers(); }
-  });
-  it.each(['idle','receiver','muted','source','unavailable'] as const)('microphone %s cannot intercept speaker actions',mode=>{
-    const action=vi.fn(), speaker=vi.fn();
-    const {container}=render(<OinkProvider><DeviceItem d={{...device,speaker:{mode:'exit',volume:50,muted:false},microphone:{mode,volume:100,muted:false,permissionGranted:true,virtualReady:mode!=='unavailable',canSetVolume:mode==='source'}}} now={0} selected collapsed={false} onSelect={()=>{}} onMicrophone={action} onSpeaker={speaker}/></OinkProvider>);
-    expect(container.querySelector('.dev-ico[data-glyph="microphone"]')).toBeNull();
-    fireEvent.click(container.querySelector('.dev-ico[data-glyph="speaker"]')!);
-    expect(speaker).toHaveBeenCalledExactlyOnceWith({type:'mute'});
-    expect(action).not.toHaveBeenCalled();
   });
   it.each(['en','zh-Hans','ja','ko'] as const)('tooltips describe both actions in %s',async language=>{
     setLanguage(language);

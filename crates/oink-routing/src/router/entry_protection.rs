@@ -32,7 +32,6 @@ impl Router {
         let state = self.local_entry_protection();
         if self.entry_protection.last_sent.as_ref() != Some(&state) {
             self.entry_protection.last_sent = Some(state.clone());
-            self.resistance = None;
             self.broadcast(Message::Control(ControlMsg::EntryProtection { state }));
         }
     }
@@ -47,13 +46,10 @@ impl Router {
     pub(super) fn receive_entry_protection(&mut self, from: DeviceId, state: EntryProtection) {
         if self.entry_protection.peers.get(&from) != Some(&state) {
             self.entry_protection.peers.insert(from, state);
-            self.resistance = None;
         }
     }
     pub(super) fn forget_entry_protection(&mut self, peer: DeviceId) {
-        if self.entry_protection.peers.remove(&peer).is_some() {
-            self.resistance = None;
-        }
+        self.entry_protection.peers.remove(&peer);
     }
     pub(super) fn protected_entry(&self, screen: &ScreenId) -> bool {
         let local;

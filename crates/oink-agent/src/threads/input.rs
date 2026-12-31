@@ -77,7 +77,6 @@ pub enum InputCommand {
         displays: Vec<oink_foundation::display::DisplayInfo>,
         transform: Option<oink_foundation::input_transform::InputTransform>,
     },
-    EdgeResistance(Vec<oink_foundation::input::EdgeResistanceRegion>),
     PointerSample {
         /// Focus scope read before sampling; never relabel queued evidence at consumption.
         scope: Option<(u64, DeviceId)>,

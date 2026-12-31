@@ -242,7 +242,7 @@ impl Node {
     }
 
     /// The Windows pre-login backend. Native services (audio recovery, File
-    /// Provider, update gate, microphone plug-in) never start in this profile.
+    /// Provider, update gate) never start in this profile.
     pub async fn start_prelogin(opts: NodeOptions) -> anyhow::Result<Self> {
         let node = Self::prepare_profile(opts, false, Profile::Prelogin).context("prepare pre-login backend")?;
         if let Some(error) = lock(&node.inner.group_unreadable).clone() {
@@ -341,9 +341,6 @@ impl Node {
                 .err()
                 .map(|error| error.to_string());
         let settings = config.settings.clone();
-        if native_services {
-            crate::microphone_plugin::start();
-        }
         let native = opts.native_surfaces;
         let node = Self {
             inner: Arc::new(Inner {

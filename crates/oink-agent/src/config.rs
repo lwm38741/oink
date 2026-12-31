@@ -40,8 +40,6 @@ pub const SETTINGS_FILE: &str = "settings.json";
 pub struct Settings {
     pub audio: oink_audio::Settings,
     #[serde(skip)]
-    pub microphone: oink_audio::microphone::Settings,
-    #[serde(skip)]
     pub device_name: Option<String>,
     pub routing: RoutingSettings,
     pub event_frequency: oink_display::layout::EventFrequency,
@@ -77,7 +75,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             audio: Default::default(),
-            microphone: Default::default(),
             device_name: None,
             routing: RoutingSettings {
                 wake_displays_on_input: false,
@@ -610,26 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn tagged_local_profile_remains_a_complete_typed_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = AgentConfig::load_from(dir.path()).unwrap();
-        config
-            .update(|s| {
-                if let oink_routing::damping::DampingProfile::EnergyDepth { energy, .. } =
-                    &mut s.routing.damping.platform_profile
-                {
-                    *energy = 0.012;
-                }
-            })
-            .unwrap();
-        let restored = AgentConfig::load_from(dir.path()).unwrap();
-        assert_eq!(
-            restored.settings.routing.damping.platform_profile,
-            config.settings.routing.damping.platform_profile
-        );
-        assert!(stored(dir.path())["local"]["routing"]["damping"].get("rules").is_none());
-    }
-    #[test]
     fn audio_quality_is_source_owned_persistent_and_revision_checked() {
         use oink_audio::negotiation::Quality;
         use oink_protocol::v1::{dto::LocalOption, schema::WireValue};
@@ -1012,9 +989,7 @@ mod tests {
             h.enabled
                 == !matches!(
                     h.action,
-                    crate::api::HotkeyAction::ToggleMicrophoneMute
-                        | crate::api::HotkeyAction::OpenWindow
-                        | crate::api::HotkeyAction::MovePointerNext
+                    crate::api::HotkeyAction::OpenWindow | crate::api::HotkeyAction::MovePointerNext
                 )
         }));
         assert!(s.show_status_icon);

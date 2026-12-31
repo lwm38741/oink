@@ -234,7 +234,7 @@ struct Datagram {
     pending: oink_foundation::pending_age::Pending,
 }
 pub(super) struct DatagramQueue {
-    partitions: Option<super::realtime_datagram::Partitions>,
+    realtime: Option<super::realtime_datagram::Realtime>,
     items: ArrayQueue<Datagram>,
     pub(super) age: Arc<oink_foundation::pending_age::PendingAge>,
     spec: QueueSpec,
@@ -257,13 +257,13 @@ impl DatagramQueue {
     pub(super) fn new(spec: QueueSpec) -> Arc<Self> {
         Self::create(spec, None)
     }
-    pub(super) fn new_partitioned(spec: QueueSpec, types: [[u16; 2]; 2]) -> Arc<Self> {
+    pub(super) fn new_realtime(spec: QueueSpec, types: [u16; 2]) -> Arc<Self> {
         Self::create(spec, Some(types))
     }
-    fn create(spec: QueueSpec, types: Option<[[u16; 2]; 2]>) -> Arc<Self> {
+    fn create(spec: QueueSpec, types: Option<[u16; 2]>) -> Arc<Self> {
         assert!(spec.messages > 0 && spec.bytes > 0);
         Arc::new(Self {
-            partitions: types.map(|types| super::realtime_datagram::Partitions::new(spec, types)),
+            realtime: types.map(|types| super::realtime_datagram::Realtime::new(spec, types)),
             items: ArrayQueue::new(if types.is_some() { 1 } else { spec.messages as usize }),
             age: oink_foundation::pending_age::PendingAge::new(if types.is_some() {
                 1
@@ -279,35 +279,29 @@ impl DatagramQueue {
             datagram_prefix: AtomicUsize::new(4),
         })
     }
-    pub(super) fn take_partition(
+    pub(super) fn take_realtime(
         &self,
-        lane: usize,
         output: &mut [u8],
     ) -> Result<Option<(usize, std::time::Instant)>, super::DatagramError> {
         if self.is_closed() {
             return Err(super::DatagramError::Closed);
         }
-        self.partitions
-            .as_ref()
-            .ok_or(super::DatagramError::Closed)?
-            .take(lane, output)
+        self.realtime.as_ref().ok_or(super::DatagramError::Closed)?.take(output)
     }
-    pub(super) fn partition_dropped(&self, lane: usize) -> u64 {
-        self.partitions.as_ref().map_or(0, |p| p.dropped(lane))
+    pub(super) fn realtime_dropped(&self) -> u64 {
+        self.realtime.as_ref().map_or(0, |p| p.dropped())
     }
     pub(super) fn oldest(&self) -> Option<std::time::Instant> {
         if self.is_closed() {
             return None;
         }
-        self.partitions
-            .as_ref()
-            .map_or_else(|| self.age.oldest(), |p| p.oldest())
+        self.realtime.as_ref().map_or_else(|| self.age.oldest(), |p| p.oldest())
     }
     pub(super) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
     pub(super) fn len(&self) -> usize {
-        self.partitions.as_ref().map_or_else(|| self.items.len(), |p| p.len())
+        self.realtime.as_ref().map_or_else(|| self.items.len(), |p| p.len())
     }
     pub(super) fn set_wake(&self, wake: Wake) {
         self.wake.store(Some(Arc::new(WakeSlot(wake))));
@@ -359,8 +353,8 @@ impl DatagramQueue {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return Err(super::DatagramError::TooLarge);
         }
-        if let Some(partitions) = &self.partitions {
-            if !partitions.post(encoded, arrived) {
+        if let Some(realtime) = &self.realtime {
+            if !realtime.post(encoded, arrived) {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
             }
             self.signal(); // network producer only; the RT consumer never wakes it
@@ -463,12 +457,12 @@ mod tests {
 
     #[test]
     fn realtime_datagram_read_never_notifies_producer() {
-        let queue = DatagramQueue::new_partitioned(
+        let queue = DatagramQueue::new_realtime(
             QueueSpec {
                 messages: 8,
                 bytes: 8800,
             },
-            [[0x0604, 0x0606], [0x0618, 0x0619]],
+            [0x0604, 0x0606],
         );
         let wakes = Arc::new(AtomicUsize::new(0));
         let observe = wakes.clone();
@@ -489,7 +483,7 @@ mod tests {
         )
         .unwrap();
         queue.post_lossy(&bytes[..size]).unwrap();
-        assert!(queue.take_partition(0, &mut bytes).unwrap().is_some());
+        assert!(queue.take_realtime(&mut bytes).unwrap().is_some());
         assert_eq!(
             wakes.load(Ordering::Relaxed),
             baseline,

@@ -202,7 +202,7 @@ impl DatagramSend {
 /// threads inside a snapshot), by exactly one reader thread.
 #[derive(Clone, Debug)]
 pub struct DatagramRecv {
-    pub(super) partition: Option<usize>,
+    pub(super) realtime: bool,
     pub(super) follows: StreamId,
     pub(super) _owner: Arc<DatagramOwner>,
     pub(super) queue: Arc<DatagramQueue>,
@@ -234,9 +234,10 @@ impl DatagramRecv {
         if self.parent.as_ref().is_some_and(|q| q.is_closed()) {
             return Err(DatagramError::Closed);
         }
-        match self.partition {
-            Some(lane) => self.queue.take_partition(lane, output),
-            None => self.queue.take_timed_into(output),
+        if self.realtime {
+            self.queue.take_realtime(output)
+        } else {
+            self.queue.take_timed_into(output)
         }
     }
     /// Arrival is stamped at queue insertion, not when a restarting device reads it.
@@ -244,7 +245,7 @@ impl DatagramRecv {
         if self.parent.as_ref().is_some_and(|q| q.is_closed()) {
             return Err(Closed);
         }
-        if self.partition.is_some() {
+        if self.realtime {
             let mut bytes = [0; oink_protocol::v1::limits::DATAGRAM];
             return self
                 .take_timed_into(&mut bytes)
@@ -261,10 +262,11 @@ impl DatagramRecv {
         })
     }
     pub fn dropped(&self) -> u64 {
-        self.partition.map_or_else(
-            || self.queue.dropped.load(Ordering::Acquire),
-            |lane| self.queue.partition_dropped(lane),
-        )
+        if self.realtime {
+            self.queue.realtime_dropped()
+        } else {
+            self.queue.dropped.load(Ordering::Acquire)
+        }
     }
     pub fn set_wake(&self, wake: Wake) {
         self.queue.set_wake(wake)
@@ -294,29 +296,20 @@ impl InboundStream {
     pub fn accept(self, spec: QueueSpec, datagram: QueueSpec) -> (RecvStream, Option<DatagramRecv>) {
         self.accept_inner(spec, datagram, None)
     }
-    /// Fixed-copy M1 lanes selected by registered message IDs on the network
-    /// producer. No business task or competing audio callback demultiplexes them.
-    pub fn accept_partitioned(
+    /// Preallocated speaker queue. No producer wakeups on the audio callback.
+    pub fn accept_realtime(
         self,
         spec: QueueSpec,
         datagram: QueueSpec,
-        types: [[u16; 2]; 2],
-    ) -> (RecvStream, Option<[DatagramRecv; 2]>) {
-        let (stream, packets) = self.accept_inner(spec, datagram, Some(types));
-        (
-            stream,
-            packets.map(|first| {
-                let mut second = first.clone();
-                second.partition = Some(1);
-                [first, second]
-            }),
-        )
+        types: [u16; 2],
+    ) -> (RecvStream, Option<DatagramRecv>) {
+        self.accept_inner(spec, datagram, Some(types))
     }
     fn accept_inner(
         mut self,
         spec: QueueSpec,
         datagram: QueueSpec,
-        types: Option<[[u16; 2]; 2]>,
+        types: Option<[u16; 2]>,
     ) -> (RecvStream, Option<DatagramRecv>) {
         let id = StreamId {
             link: self.link,
@@ -327,7 +320,7 @@ impl InboundStream {
         let datagram = self.has_datagram.then(|| {
             types.map_or_else(
                 || DatagramQueue::new(datagram),
-                |types| DatagramQueue::new_partitioned(datagram, types),
+                |types| DatagramQueue::new_realtime(datagram, types),
             )
         });
         if let Some(command) = self.command.take() {
@@ -342,7 +335,7 @@ impl InboundStream {
         (
             RecvStream { id, queue },
             datagram.map(|queue| DatagramRecv {
-                partition: types.map(|_| 0),
+                realtime: types.is_some(),
                 follows: id,
                 _owner: Arc::new(DatagramOwner(queue.clone())),
                 queue,

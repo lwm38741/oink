@@ -7,28 +7,24 @@ STRINGS = {
         'CFBundleName': 'KVM Lite',
         'CFBundleDisplayName': 'KVM Lite',
         'NSAudioCaptureUsageDescription': 'KVM Lite shares system audio with your selected devices.',
-        'NSMicrophoneUsageDescription': 'KVM Lite shares your microphone only while another device uses it.',
         'NSLocalNetworkUsageDescription': 'KVM Lite discovers and connects your devices on the local network.',
     },
     'zh-Hans': {
         'CFBundleName': 'KVM Lite',
         'CFBundleDisplayName': 'KVM Lite',
         'NSAudioCaptureUsageDescription': 'KVM Lite 与你选择的设备共享系统音频。',
-        'NSMicrophoneUsageDescription': 'KVM Lite 仅在其他设备使用时共享你的麦克风。',
         'NSLocalNetworkUsageDescription': 'KVM Lite 在局域网中发现并连接你的设备。',
     },
     'ja': {
         'CFBundleName': 'KVM Lite',
         'CFBundleDisplayName': 'KVM Lite',
         'NSAudioCaptureUsageDescription': 'KVM Lite は、選択したデバイスとシステムオーディオを共有します。',
-        'NSMicrophoneUsageDescription': 'KVM Lite は、他のデバイスが使用している間だけマイクを共有します。',
         'NSLocalNetworkUsageDescription': 'KVM Lite は、ローカルネットワーク上のデバイスを検出して接続します。',
     },
     'ko': {
         'CFBundleName': 'KVM Lite',
         'CFBundleDisplayName': 'KVM Lite',
         'NSAudioCaptureUsageDescription': 'KVM Lite는 선택한 기기와 시스템 오디오를 공유합니다.',
-        'NSMicrophoneUsageDescription': 'KVM Lite는 다른 기기가 사용하는 동안에만 마이크를 공유합니다.',
         'NSLocalNetworkUsageDescription': 'KVM Lite는 로컬 네트워크에서 기기를 찾아 연결합니다.',
     },
 }

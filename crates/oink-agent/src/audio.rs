@@ -1,6 +1,6 @@
 //! Audio worker: platform calls never run on the input-routing task.
 mod link;
-pub(crate) use link::{DriverChangeGuard, Handle as LinkHandle, start_link_runtime};
+pub(crate) use link::{Handle as LinkHandle, start_link_runtime};
 
 #[derive(Clone, Debug)]
 pub(crate) struct OwnerOptionApplied {

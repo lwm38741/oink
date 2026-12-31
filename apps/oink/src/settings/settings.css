@@ -85,9 +85,6 @@ mark.setp__hit { background: var(--ok-accent-tint); color: inherit; border-radiu
 
 .setp__row[data-parent="touchpadInject"] { padding-inline-start: 40px; }
 
-.setp__microphone-description { display: block; }
-.setp__microphone-link { color: var(--ok-info); text-decoration: none; }
-.setp__microphone-link:hover { text-decoration: underline; }
 .setp__vmic-stack { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .setp__vmic-bar {
   position: relative; display: inline-flex; align-items: center; justify-content: center; width: 88px; height: var(--ok-h-sm);

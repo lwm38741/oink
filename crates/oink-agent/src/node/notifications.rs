@@ -10,7 +10,6 @@ use oink_protocol::v1::{
 use std::collections::HashMap;
 
 const CAPABILITY: &str = "oink.notify/1";
-const MICROPHONE_CAPABILITY: &str = "oink.notify.microphone/1";
 /// A rendering host keeps one slot per state family, independent of origin device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Family {
@@ -18,7 +17,6 @@ enum Family {
     Pointer,
     Keyboard,
     Mouse,
-    Microphone,
 }
 impl Family {
     fn of(kind: u8) -> Option<Self> {
@@ -27,7 +25,6 @@ impl Family {
             3 | 6 => Some(Self::Pointer),
             4 => Some(Self::Keyboard),
             5 => Some(Self::Mouse),
-            7 | 8 => Some(Self::Microphone),
             _ => None,
         }
     }
@@ -64,7 +61,6 @@ struct FamilySlot {
 #[derive(Debug, Default)]
 pub(super) struct Notifications {
     stopped: bool,
-    microphone_requests: HashMap<String, bool>,
     overlay: Option<NotificationOverlay>,
     next: u64,
     pending: HashMap<u64, Pending>,
@@ -90,33 +86,6 @@ impl Notifications {
 }
 
 impl Node {
-    #[cfg(test)]
-    pub(crate) fn track_microphone_notice(&self, id: &str, muted: bool) {
-        lock(&self.inner.notifications)
-            .microphone_requests
-            .insert(id.into(), muted);
-    }
-    pub(crate) fn complete_microphone_notice(&self, id: &str, result: &crate::device_cards::DeviceControlResult) {
-        let muted = lock(&self.inner.notifications).microphone_requests.remove(id);
-        if let Some(muted) = muted
-            && matches!(
-                result,
-                crate::device_cards::DeviceControlResult::Applied | crate::device_cards::DeviceControlResult::NoChange
-            )
-        {
-            let kind = if muted { 7 } else { 8 };
-            let request = Notification {
-                level: NotificationLevel::Info,
-                title: copy(self.notification_language(), kind).into(),
-                description: String::new(),
-                persistent: false,
-                screen: None,
-            };
-            if let Err(error) = self.raise_notification(request, None, kind) {
-                tracing::warn!(%error, "shared microphone notification failed");
-            }
-        }
-    }
     fn notification_overlay(&self, state: &mut Notifications) -> NotificationOverlay {
         state
             .overlay
@@ -256,7 +225,7 @@ impl Node {
                 message: "invalid notification screen".into(),
             });
         }
-        if kind != 0 && !matches!(kind, 7 | 8) {
+        if kind != 0 {
             // Keyboard events are local and pointer/game events identify their
             // owner below. Never route these notices through the generic API's
             // group-pointer default, even when another member requested the edit.
@@ -265,16 +234,6 @@ impl Node {
             request.screen = self.default_notification_screen();
         }
         let group = self.inner.group.get();
-        // Microphone success follows current pointer focus. Unsupported peers
-        // remain silent rather than showing a duplicate on the pressing device.
-        if matches!(kind, 7 | 8)
-            && let Some(screen) = request.screen.as_ref().filter(|s| s.device.0 != self.id())
-            && !group
-                .and_then(|g| g.peer_agreement(screen.device.0))
-                .is_some_and(|a| a.contains(CAPABILITY) && a.contains(MICROPHONE_CAPABILITY))
-        {
-            return Ok(None);
-        }
         let remote = request
             .screen
             .as_ref()
@@ -292,7 +251,7 @@ impl Node {
             state.next
         };
         if let Some(screen) = remote {
-            let mut raw: oink_protocol::v1::RawMap = [
+            let raw: oink_protocol::v1::RawMap = [
                 (1, id.write()),
                 (2, V::Text(screen.display.clone())),
                 (3, level_number(request.level).write()),
@@ -300,12 +259,9 @@ impl Node {
                 (5, V::Text(request.description.clone())),
                 (6, request.persistent.write()),
                 (7, action.is_some().write()),
-                (8, if matches!(kind, 7 | 8) { 0u8 } else { kind }.write()),
+                (8, kind.write()),
             ]
             .into();
-            if matches!(kind, 7 | 8) {
-                raw.insert(9, (kind == 7).write());
-            }
             let message =
                 Message::NotifyShow(
                     dto::NotifyShow::from_raw(raw).map_err(|_| api::ApiError::InvalidArgument {
@@ -329,9 +285,6 @@ impl Node {
                 }));
             }
             lock(&self.inner.notifications).pending.remove(&id);
-        }
-        if matches!(kind, 7 | 8) && request.screen.as_ref().is_some_and(|s| s.device.0 != self.id()) {
-            return Ok(None);
         }
         let displays = self.current_displays().map_err(|error| api::ApiError::Internal {
             message: error.to_string(),
@@ -595,22 +548,11 @@ impl Node {
                         m.persistent()?,
                         m.undo()?,
                         m.kind()?,
-                        m.microphone_muted()?,
                     ))
                 };
-                let Ok((id, key, level, mut title, description, persistent, undo, mut kind, microphone_muted)) = read()
-                else {
+                let Ok((id, key, level, mut title, description, persistent, undo, kind)) = read() else {
                     return;
                 };
-                if let Some(muted) = microphone_muted {
-                    if !group
-                        .peer_agreement(peer)
-                        .is_some_and(|a| a.contains(MICROPHONE_CAPABILITY))
-                    {
-                        return;
-                    }
-                    kind = if muted { 7 } else { 8 };
-                }
                 let level = match level {
                     0 => NotificationLevel::Notice,
                     1 => NotificationLevel::Info,
@@ -803,7 +745,7 @@ fn disable_hint(language: crate::config::UiLanguage, kind: u8, mac: bool) -> Str
 
 fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
     use crate::config::UiLanguage::*;
-    let index = usize::from(kind.min(8));
+    let index = usize::from(kind.min(6));
     match language {
         SimplifiedChinese => [
             "撤销",
@@ -813,8 +755,6 @@ fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
             "已禁用本机键盘",
             "已禁用本机鼠标",
             "指针锁定已解除",
-            "共享麦克风已静音",
-            "共享麦克风已解除静音",
         ][index],
         Japanese => [
             "元に戻す",
@@ -824,8 +764,6 @@ fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
             "このデバイスのキーボードを無効にしました",
             "このデバイスのマウスを無効にしました",
             "ポインターのロックを解除しました",
-            "共有マイクをミュートしました",
-            "共有マイクのミュートを解除しました",
         ][index],
         Korean => [
             "실행 취소",
@@ -835,8 +773,6 @@ fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
             "이 기기의 키보드가 비활성화되었습니다",
             "이 기기의 마우스가 비활성화되었습니다",
             "포인터 잠금이 해제되었습니다",
-            "공유 마이크가 음소거되었습니다",
-            "공유 마이크의 음소거가 해제되었습니다",
         ][index],
         _ => [
             "Undo",
@@ -846,8 +782,6 @@ fn copy(language: crate::config::UiLanguage, kind: u8) -> &'static str {
             "This device's keyboard disabled",
             "This device's mouse disabled",
             "Pointer lock released",
-            "Shared microphone muted",
-            "Shared microphone unmuted",
         ][index],
     }
 }
@@ -999,59 +933,6 @@ mod tests {
             if let oink_routing::Output::Status(event) = output {
                 node.notification_status(&event);
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn microphone_receipts_replace_one_transient_info_family() {
-        use crate::device_cards::{DeviceControlFailure, DeviceControlResult as Result};
-        let home = tempfile::tempdir().unwrap();
-        let node = Node::prepare(options(home.path())).unwrap();
-        node.track_microphone_notice("mute", true);
-        assert!(lock(&node.inner.notifications).pending.is_empty());
-        node.complete_microphone_notice("mute", &Result::Applied);
-        let first = lock(&node.inner.notifications).families[&Family::Microphone].surface;
-        node.track_microphone_notice("unmute", false);
-        node.complete_microphone_notice("unmute", &Result::Applied);
-        let state = lock(&node.inner.notifications);
-        assert_eq!(state.pending.len(), 1);
-        assert_eq!(state.origins.len(), 1);
-        assert_ne!(state.families[&Family::Microphone].surface, first);
-        let pending = state.pending.values().next().unwrap();
-        assert_eq!(pending.level, NotificationLevel::Info);
-        assert!(pending.expires.is_some());
-        assert!(pending.action.is_none());
-        let id = state.families[&Family::Microphone].origin.id;
-        drop(state);
-        node.complete_microphone_notice("unmute", &Result::Applied);
-        node.track_microphone_notice("failed", true);
-        node.complete_microphone_notice("failed", &Result::refused(DeviceControlFailure::InvalidValue));
-        assert_eq!(
-            lock(&node.inner.notifications).families[&Family::Microphone].origin.id,
-            id
-        );
-        assert!(lock(&node.inner.notifications).microphone_requests.is_empty());
-    }
-
-    #[test]
-    fn microphone_notice_copy_covers_all_languages() {
-        use crate::config::UiLanguage::*;
-        for (language, muted, unmuted) in [
-            (English, "Shared microphone muted", "Shared microphone unmuted"),
-            (SimplifiedChinese, "共享麦克风已静音", "共享麦克风已解除静音"),
-            (
-                Japanese,
-                "共有マイクをミュートしました",
-                "共有マイクのミュートを解除しました",
-            ),
-            (
-                Korean,
-                "공유 마이크가 음소거되었습니다",
-                "공유 마이크의 음소거가 해제되었습니다",
-            ),
-        ] {
-            assert_eq!(copy(language, 7), muted);
-            assert_eq!(copy(language, 8), unmuted);
         }
     }
 
@@ -1719,12 +1600,6 @@ mod owner_tests {
     use oink_test_support::input::FakeInput;
 
     async fn owners(notify_supported: bool) -> (tempfile::TempDir, tempfile::TempDir, Node, Node) {
-        owners_with_microphone(notify_supported, true).await
-    }
-    async fn owners_with_microphone(
-        notify_supported: bool,
-        microphone_supported: bool,
-    ) -> (tempfile::TempDir, tempfile::TempDir, Node, Node) {
         let home_a = tempfile::tempdir().unwrap();
         let home_b = tempfile::tempdir().unwrap();
         let input_a = Arc::new(FakeInput::new());
@@ -1736,9 +1611,6 @@ mod owner_tests {
         let mut profile = Node::offer_profile();
         if !notify_supported {
             profile.capabilities.retain(|cap| cap != CAPABILITY);
-        }
-        if !microphone_supported {
-            profile.capabilities.retain(|cap| cap != MICROPHONE_CAPABILITY);
         }
         b.start_sharing_with_profile(profile).await.unwrap();
         pair(&a, &b).await;
@@ -1780,57 +1652,6 @@ mod owner_tests {
             notify_supported
         );
         (home_a, home_b, a, b)
-    }
-
-    #[tokio::test]
-    async fn microphone_notice_follows_focus_and_replaces_across_origins() {
-        use crate::device_cards::DeviceControlResult;
-        let (_ha, _hb, focus, pressing) = owners(true).await;
-        pressing.track_microphone_notice("mute", true);
-        pressing.complete_microphone_notice("mute", &DeviceControlResult::Applied);
-        until("microphone notice reaches focus", || {
-            lock(&focus.inner.notifications)
-                .families
-                .contains_key(&Family::Microphone)
-        })
-        .await;
-        assert!(lock(&pressing.inner.notifications).origins.is_empty());
-        let surface = lock(&focus.inner.notifications).families[&Family::Microphone].surface;
-        focus.track_microphone_notice("unmute", false);
-        focus.complete_microphone_notice("unmute", &DeviceControlResult::Applied);
-        {
-            let state = lock(&focus.inner.notifications);
-            assert_eq!(state.origins.len(), 1);
-            assert_ne!(state.families[&Family::Microphone].surface, surface);
-            assert_eq!(state.families[&Family::Microphone].origin.peer, focus.id());
-        }
-        until("replacement retires source route", || {
-            lock(&pressing.inner.notifications).pending.is_empty()
-        })
-        .await;
-        focus.shutdown().await;
-        pressing.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn microphone_notice_is_silent_with_older_notify_peer() {
-        use crate::device_cards::DeviceControlResult;
-        let (_ha, _hb, focus, pressing) = owners_with_microphone(true, false).await;
-        assert!(
-            !pressing
-                .link_config()
-                .unwrap()
-                .peer_agreement(focus.id())
-                .unwrap()
-                .contains(MICROPHONE_CAPABILITY)
-        );
-        pressing.track_microphone_notice("mute", true);
-        pressing.complete_microphone_notice("mute", &DeviceControlResult::Applied);
-        assert!(lock(&pressing.inner.notifications).pending.is_empty());
-        assert!(lock(&pressing.inner.notifications).origins.is_empty());
-        assert!(lock(&focus.inner.notifications).origins.is_empty());
-        focus.shutdown().await;
-        pressing.shutdown().await;
     }
 
     fn assert_only_owner(requester: &Node, owner: &Node, id: u64, undo: Undo) -> u64 {

@@ -3,7 +3,16 @@
 //! nonnegative normal gap, allowing only scale-relative arithmetic roundoff.
 //! Distances remain f64 reference units until native/canvas rasterization.
 //! Routing applies its explicit minimum/snap/blocker policy after this geometry.
-use super::{Side, portal::edge};
+use super::Side;
+pub(crate) fn edge(r: &Rect, side: Side) -> (f64, f64, f64) {
+    match side {
+        Side::Left => (r.x, r.y, r.bottom()),
+        Side::Right => (r.right(), r.y, r.bottom()),
+        Side::Top => (r.y, r.x, r.right()),
+        Side::Bottom => (r.bottom(), r.x, r.right()),
+    }
+}
+
 use oink_foundation::Rect;
 
 pub fn tolerance(rects: &[Rect]) -> f64 {

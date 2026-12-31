@@ -220,7 +220,6 @@ impl Driver {
         };
         let clip = sample.and_then(|s| s.clip);
         self.clip_poll_at = self.now + Duration::from_millis(100);
-        self.clip_available = clip.is_some();
         if pending.game_escape {
             // Relative injection has no predicted absolute endpoint. Even an
             // unchanged/Expected read is fresh boundary evidence for this packet.

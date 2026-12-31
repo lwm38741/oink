@@ -99,7 +99,6 @@ struct Peer {
     rx: Option<RecvStream>,
     packets_tx: Option<DatagramSend>,
     packets_rx: Option<DatagramRecv>,
-    microphone_rx: Option<std::sync::Arc<dyn MediaReceiver>>,
     speaker_rx: Option<std::sync::Arc<dyn MediaReceiver>>,
     wanted: bool,
     supported: bool,
@@ -121,10 +120,6 @@ pub struct AudioStreams {
     source: Option<(DeviceId, Prepared)>,
     pending_opening: HashMap<DeviceId, Vec<Message>>,
     receivers: HashMap<DeviceId, Prepared>,
-    microphone_opening: HashMap<DeviceId, Vec<Message>>,
-    microphone_sources: HashMap<DeviceId, (u64, StreamFormat)>,
-    microphone_receiver: Option<(DeviceId, u64, StreamFormat)>,
-    microphone_forward: std::sync::Arc<oink_foundation::snapshot::Snapshot<ForwardTable>>,
     media_reports: HashMap<(MediaKind, DeviceId), (u64, u64, bool, Instant)>,
     forwarding_enabled: bool,
     forwarding_gain: f32,
@@ -146,10 +141,6 @@ impl AudioStreams {
             source: None,
             pending_opening: HashMap::new(),
             receivers: HashMap::new(),
-            microphone_opening: HashMap::new(),
-            microphone_sources: HashMap::new(),
-            microphone_receiver: None,
-            microphone_forward: Default::default(),
             media_reports: HashMap::new(),
             forwarding_enabled: false,
             forwarding_gain: 1.0,
@@ -178,25 +169,9 @@ impl AudioStreams {
         self.pending_opening.insert(peer, messages.clone());
         self.refresh_opening(peer);
     }
-    pub fn set_microphone_opening(&mut self, peer: DeviceId, messages: Vec<Message>) {
-        assert!(messages.iter().all(Self::valid), "message belongs to another stream");
-        if messages.is_empty() {
-            self.microphone_opening.remove(&peer);
-        } else {
-            self.microphone_opening.insert(peer, messages);
-        }
-        self.refresh_opening(peer);
-    }
     fn refresh_opening(&mut self, peer: DeviceId) {
         if let Some(state) = self.peers.get_mut(&peer) {
-            state.opening = self
-                .pending_opening
-                .get(&peer)
-                .into_iter()
-                .flatten()
-                .chain(self.microphone_opening.get(&peer).into_iter().flatten())
-                .cloned()
-                .collect();
+            state.opening = self.pending_opening.get(&peer).into_iter().flatten().cloned().collect();
             state.wanted |= !state.opening.is_empty();
         }
     }
@@ -222,11 +197,6 @@ impl AudioStreams {
                 | Message::AudioRouteFault(_)
                 | Message::AudioState(_)
                 | Message::AudioMediaState(_)
-                | Message::MicrophoneDemand(_)
-                | Message::MicrophonePrepared(_)
-                | Message::MicrophoneReady(_)
-                | Message::MicrophoneRenew(_)
-                | Message::MicrophoneStop(_)
         )
     }
     fn supported(&self, peer: DeviceId) -> bool {
@@ -444,7 +414,6 @@ impl StreamModule for AudioStreams {
             rx: None,
             packets_tx: None,
             packets_rx: None,
-            microphone_rx: None,
             speaker_rx: None,
             wanted: false,
             supported,
@@ -459,7 +428,6 @@ impl StreamModule for AudioStreams {
             return;
         }
         self.forget_preparation(peer);
-        self.forget_microphone(peer);
         let state = self.peers.remove(&peer).unwrap();
         if let Some(rx) = state.rx {
             self.closed.push((peer, rx.id()));
@@ -488,16 +456,11 @@ impl StreamModule for AudioStreams {
             self.closed.push((stream.peer, old.id()));
         }
         self.receivers.remove(&stream.peer);
-        let (mut rx, lanes) = stream.accept_partitioned(
+        let (mut rx, packets) = stream.accept_realtime(
             QueueSpec::reliable(StreamKind::Audio).1,
             QueueSpec::datagram(StreamKind::Audio),
-            [
-                [MediaKind::Speaker.packet_id(), MediaKind::Speaker.sleep_id()],
-                [MediaKind::Microphone.packet_id(), MediaKind::Microphone.sleep_id()],
-            ],
+            [MediaKind::Speaker.packet_id(), MediaKind::Speaker.sleep_id()],
         );
-        let (packets, microphone) =
-            lanes.map_or((None, None), |[speaker, microphone]| (Some(speaker), Some(microphone)));
         let wake = self.wake.clone();
         rx.set_wake(std::sync::Arc::new(move || wake.notify_one()));
         // Acceptance and wake installation can race the first network read.
@@ -515,8 +478,6 @@ impl StreamModule for AudioStreams {
         state.speaker_rx = packets
             .as_ref()
             .map(|packets| std::sync::Arc::new(packets.clone()) as std::sync::Arc<dyn MediaReceiver>);
-        state.microphone_rx =
-            microphone.map(|packets| std::sync::Arc::new(packets) as std::sync::Arc<dyn MediaReceiver>);
         state.packets_rx = packets;
         self.publish_forward();
     }
@@ -534,7 +495,6 @@ impl StreamModule for AudioStreams {
                 state.rx = None;
                 state.packets_rx = None;
                 state.speaker_rx = None;
-                state.microphone_rx = None;
                 self.closed.push((peer, stream));
             }
             StreamDir::Out if state.tx.as_ref().is_some_and(|s| s.id() == stream) => {
@@ -586,26 +546,15 @@ impl ForwardTable {
         table: std::sync::Arc<oink_foundation::snapshot::Snapshot<Self>>,
         started: Instant,
     ) -> std::sync::Arc<dyn Fn(&oink_audio::source::Packet) -> bool + Send + Sync> {
-        Self::source_writer_kind(table, started, MediaKind::Speaker)
-    }
-    pub fn source_writer_kind(
-        table: std::sync::Arc<oink_foundation::snapshot::Snapshot<Self>>,
-        started: Instant,
-        kind: MediaKind,
-    ) -> std::sync::Arc<dyn Fn(&oink_audio::source::Packet) -> bool + Send + Sync> {
-        let speaker = kind == MediaKind::Speaker;
         std::sync::Arc::new(move |packet| {
             let table = table.load();
             let mut sent = false;
             for destination in &table.to {
                 let mut bytes = [0; oink_audio::media::FRAME_CAPACITY];
-                if let Ok(len) =
-                    oink_audio::media::encode_kind(kind, packet, destination.stream_id, started, &mut bytes)
-                {
+                if let Ok(len) = oink_audio::media::encode(packet, destination.stream_id, started, &mut bytes) {
                     sent |= destination.packets.post(&bytes[..len]).is_ok();
                 }
             }
-            if speaker && sent && !packet.silent && !packet.sleep {}
             sent
         })
     }
@@ -633,32 +582,14 @@ impl AudioStreams {
     /// Send intent on reliable M0 as well as media on M1. This is bounded to
     /// state changes plus one heartbeat per second, with current-stream fencing.
     pub fn report_media(&mut self, kind: MediaKind, encoded: &oink_audio::source::Encoded, now: Instant) {
-        self.report_media_state(kind, encoded.burst(), encoded.sleeping(), false, now);
-    }
-    /// A source whose native capture is closed while its routes stay admitted
-    /// (the shared microphone is muted or at zero volume). Receivers, including
-    /// ones already playing, must see an ordinary quiet source, not lost media:
-    /// the Sleep datagram lets the sink drain without PLC, and the reliable state
-    /// keeps media health quiet if that datagram is lost. `burst` must be above
-    /// every burst the closed encoder used. Same cadence as `report_media`.
-    pub fn report_closed_source(&mut self, kind: MediaKind, burst: u64, now: Instant) {
-        self.report_media_state(kind, burst, true, true, now);
-    }
-    fn report_media_state(&mut self, kind: MediaKind, burst: u64, sleeping: bool, closed: bool, now: Instant) {
+        let (burst, sleeping) = (encoded.burst(), encoded.sleeping());
         use v1::schema::{WireDto, WireValue};
-        let table = match kind {
-            MediaKind::Speaker => self.forward.load(),
-            MediaKind::Microphone => self.microphone_forward.load(),
-        };
-        let destinations: Vec<_> = table
-            .to
-            .iter()
-            .map(|d| (d.peer, d.stream_id, closed.then(|| d.packets.clone())))
-            .collect();
+        let table = self.forward.load();
+        let destinations: Vec<_> = table.to.iter().map(|d| (d.peer, d.stream_id)).collect();
         drop(table);
         self.media_reports
             .retain(|(k, peer), _| *k != kind || destinations.iter().any(|(p, ..)| p == peer));
-        for (peer, stream, packets) in destinations {
+        for (peer, stream) in destinations {
             let key = (kind, peer);
             if self
                 .media_reports
@@ -671,18 +602,6 @@ impl AudioStreams {
                 continue;
             }
             let mut reported = false;
-            if let Some(packets) = packets {
-                let mut bytes = [0; oink_audio::media::FRAME_CAPACITY];
-                if let Ok(len) = oink_audio::media::encode_kind(
-                    kind,
-                    &oink_audio::source::Packet::sleep(burst, now),
-                    stream,
-                    now,
-                    &mut bytes,
-                ) {
-                    reported |= packets.post(&bytes[..len]).is_ok();
-                }
-            }
             if self.config.peer_supports(peer, "oink.audio.media-health/1") {
                 let state = v1::dto::AudioMediaState::from_raw(
                     [
@@ -740,57 +659,7 @@ impl AudioStreams {
         self.receivers.insert(peer, prepared);
         self.publish_forward();
     }
-    pub fn microphone_table(&self) -> std::sync::Arc<oink_foundation::snapshot::Snapshot<ForwardTable>> {
-        self.microphone_forward.clone()
-    }
-    pub fn admit_microphone_source(&mut self, peer: DeviceId, stream: u64, format: StreamFormat) {
-        self.microphone_sources.insert(peer, (stream, format));
-        self.publish_forward();
-    }
-    pub fn admit_microphone_receiver(&mut self, peer: DeviceId, stream: u64, format: StreamFormat) {
-        self.microphone_receiver = Some((peer, stream, format));
-        self.publish_forward();
-    }
-    pub fn forget_microphone(&mut self, peer: DeviceId) {
-        self.microphone_sources.remove(&peer);
-        if self.microphone_receiver.as_ref().is_some_and(|(p, _, _)| *p == peer) {
-            self.microphone_receiver = None;
-        }
-        self.microphone_opening.remove(&peer);
-        self.refresh_opening(peer);
-        self.publish_forward();
-    }
     fn publish_forward(&self) {
-        let mut microphone = ForwardTable::default();
-        for (peer, state) in &self.peers {
-            let receive = self.microphone_receiver.filter(|(p, _, _)| p == peer);
-            if let Some((_, stream_id, format)) = receive
-                && let Some(packets) = &state.microphone_rx
-            {
-                microphone.from.push(ForwardFrom {
-                    admission: Default::default(),
-                    peer: *peer,
-                    stream_id,
-                    format,
-                    gain: 1.0,
-                    playing: !self.paused,
-                    packets: packets.clone(),
-                });
-            }
-            if !self.paused
-                && let Some((stream_id, format)) = self.microphone_sources.get(peer)
-                && let Some(packets) = &state.packets_tx
-            {
-                microphone.to.push(ForwardTo {
-                    peer: *peer,
-                    stream_id: *stream_id,
-                    format: *format,
-                    gain: 1.0,
-                    packets: std::sync::Arc::new(packets.clone()),
-                });
-            }
-        }
-        publish_receive_table(&self.microphone_forward, microphone);
         let mut table = ForwardTable::default();
         for (peer, prepared) in &self.receivers {
             if let Some(packets) = self.peers.get(peer).and_then(|p| p.speaker_rx.as_ref()) {
@@ -825,7 +694,6 @@ impl AudioStreams {
 impl Drop for AudioStreams {
     fn drop(&mut self) {
         publish_receive_table(&self.forward, ForwardTable::default());
-        publish_receive_table(&self.microphone_forward, ForwardTable::default());
         for peer in self.peers.values_mut() {
             if let Some(stream) = peer.tx.take() {
                 self.links.close_stream(stream.id(), StreamCode::None);
@@ -1033,7 +901,6 @@ impl MediaReader {
                     }
                     if !silent {
                         self.activity_pending.store(true, Ordering::Release);
-                        if self.kind == MediaKind::Speaker {}
                     }
                     let mut packet = oink_audio::sink::Packet {
                         burst,
@@ -1204,7 +1071,7 @@ mod direct_media_tests {
 
     #[test]
     fn real_m1_reader_has_one_scan_budget_and_no_heap_or_activity_notification() {
-        let (send, [recv, _mic]) = oink_network::link::testing::partitioned_datagram_pair(
+        let (send, recv) = oink_network::link::testing::realtime_datagram_pair(
             LinkId(1),
             StreamTag {
                 kind: StreamKind::Audio,
@@ -1214,7 +1081,7 @@ mod direct_media_tests {
                 messages: 32,
                 bytes: 32768,
             },
-            [[0x0604, 0x0606], [0x0618, 0x0619]],
+            [0x0604, 0x0606],
         );
         let table = Arc::new(Snapshot::new(table_from(Arc::new(recv), true)));
         let activity = Arc::new(std::sync::atomic::AtomicUsize::new(0));

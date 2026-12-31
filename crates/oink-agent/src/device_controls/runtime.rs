@@ -456,7 +456,6 @@ impl Node {
         // Rebuild after publication, before completion removes the optimistic UI.
         self.refresh_device_cards();
         if let Some(completed) = completed {
-            self.complete_microphone_notice(&completed.request_id, &completed.result);
             self.emit(ApiEvent::DeviceControlCompleted(completed));
         }
     }

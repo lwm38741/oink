@@ -17,7 +17,6 @@ use oink_foundation::GroupId;
 use oink_network::link::{LinkLayer, ModuleEvent, ModulePort};
 use oink_network::wire_identity::{boot, read_device};
 mod control;
-mod microphone;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 const PLAYBACK_RETRY_INITIAL: Duration = Duration::from_millis(250);
@@ -63,22 +62,9 @@ enum Command {
     Refresh,
     RefreshPermission,
 
-    PrepareDriverChange(Arc<AtomicBool>, SyncSender<Result<(), String>>),
     Stop,
     #[cfg(all(test, debug_assertions))]
     HoldPeriodicReports(tokio::sync::oneshot::Sender<()>),
-}
-/// The installer worker owns this guard through UAC, success, cancellation and
-/// failure. Dropping it re-evaluates the same route against the new inventory.
-pub(crate) struct DriverChangeGuard {
-    active: Arc<AtomicBool>,
-    handle: Handle,
-}
-impl Drop for DriverChangeGuard {
-    fn drop(&mut self) {
-        self.active.store(false, Ordering::Release);
-        let _ = self.handle.refresh_devices();
-    }
 }
 impl Handle {
     #[cfg(all(test, debug_assertions))]
@@ -178,20 +164,6 @@ impl Handle {
             .send(Command::Refresh)
             .map_err(|_| "audio stopped".to_string())
     }
-    pub(crate) fn prepare_driver_change(&self) -> Result<DriverChangeGuard, String> {
-        let guard = DriverChangeGuard {
-            active: Arc::new(AtomicBool::new(true)),
-            handle: self.clone(),
-        };
-        let (reply, wait) = mpsc::sync_channel(1);
-        self.commands
-            .send(Command::PrepareDriverChange(guard.active.clone(), reply))
-            .map_err(|_| "audio owner unavailable")?;
-        wait.recv_timeout(Duration::from_secs(15))
-            .map_err(|_| "audio cleanup timed out")??;
-        Ok(guard)
-    }
-
     pub fn stop(&self) {
         let _ = self.commands.send(Command::Stop);
     }
@@ -239,8 +211,8 @@ pub(crate) fn start_link_runtime(
             // WASAPI session notifications require MTA before CPAL initializes
             // COM on this dedicated control thread.
             #[cfg(windows)]
-            let _microphone_apartment = if native_services {
-                match oink_audio::microphone::WorkerApartment::new() {
+            let _audio_apartment = if native_services {
+                match oink_audio::WorkerApartment::new() {
                     Ok(apartment) => Some(apartment),
                     Err(error) => {
                         tracing::error!(%error, "audio control COM initialization failed");
@@ -395,9 +367,7 @@ struct PeerOutputs {
 }
 
 struct Owner {
-    microphone: microphone::State,
     update_suspended: bool,
-    driver_change: Option<Arc<AtomicBool>>,
     update_cleanup: Option<(Option<u64>, Result<(), String>)>,
     update_activity: Option<oink_foundation::maintenance::Lease>,
     links: LinkLayer,
@@ -489,7 +459,6 @@ struct Owner {
 }
 impl Drop for Owner {
     fn drop(&mut self) {
-        self.stop_microphone();
         self.stop_source();
         self.receivers.clear();
         self.playback = None;
@@ -546,7 +515,6 @@ impl Owner {
             Arc::new(UnitTestAudio)
         };
         let mut owner = Self::with_platform(context, settings, state, volume, platform);
-        owner.microphone.native = native_services;
         owner.mute_cleanup_error = recovery_error;
         owner.mute_recovery = recovered;
         if native_services {
@@ -584,9 +552,7 @@ impl Owner {
             CapturePermission::NotRequired
         };
         Self {
-            microphone: Default::default(),
             update_suspended: false,
-            driver_change: None,
             update_cleanup: None,
             update_activity: None,
             links,
@@ -681,11 +647,11 @@ impl Owner {
         // A silent, admitted source keeps its native tap/encoder: sound onset is
         // sent directly on M1 without this owner. Only its ordinary statistics
         // can wait for the report deadline. Verification, active playback and
-        // microphone work retain 20 ms maintenance; commands/config/media and
+        // output maintenance retain 20 ms deadlines; commands/config/media and
         // explicit handshake deadlines still wake the select immediately.
         let active_capture = self.capture.is_some()
             && (self.provisional || self.encoded.as_ref().is_none_or(|output| !output.sleeping()));
-        let deadline = if active_capture || self.playback.is_some() || self.microphone_active() {
+        let deadline = if active_capture || self.playback.is_some() {
             now + Duration::from_millis(20)
         } else {
             self.report_at + Duration::from_secs(1)
@@ -712,7 +678,6 @@ impl Owner {
             let maintenance = self.maintenance_deadline(Instant::now());
             let deadline = self.streams.deadline().map_or(maintenance, |at| at.min(maintenance));
             let deadline = self.exit_switch_deadline.map_or(deadline, |at| at.min(deadline));
-            let deadline = self.microphone_deadline().map_or(deadline, |at| at.min(deadline));
             let deadline = lock(&self.store)
                 .deferred_deadline()
                 .map_or(deadline, |at| at.min(deadline));
@@ -740,9 +705,8 @@ impl Owner {
                 },
                 command = commands.recv() => match command {
                     Some(Command::Stop) | None => break,
-                    Some(Command::PrepareDriverChange(active, reply)) => { let result = self.prepare_driver_change(active); let _ = reply.send(result); },
                     Some(Command::RefreshPermission) => self.permission_observer.request(),
-                    Some(Command::Refresh) => { crate::microphone_plugin::devices_changed(); self.platform.invalidate_devices(); self.discovery.changed(); if !self.driver_change_active() { self.refresh_microphone(); } },
+                    Some(Command::Refresh) => { self.platform.invalidate_devices(); self.discovery.changed(); },
                     Some(Command::Configure(settings, reply)) => self.configure(settings, reply),
                     Some(Command::VolumeKey(code)) => self.volume_key(code),
                     Some(Command::SetOption(requester, group, option, expected, patch, defer_persistence, reply)) => { let result = self.set_option_with_persistence(&requester, group, option, expected, patch, defer_persistence); let _ = reply.send(result); },
@@ -872,44 +836,6 @@ impl Owner {
         self.error = Some(error);
         self.source_failed = true;
     }
-    fn prepare_driver_change(&mut self, active: Arc<AtomicBool>) -> Result<(), String> {
-        if !active.load(Ordering::Acquire) {
-            return Err("audio cleanup cancelled".into());
-        }
-        if self
-            .driver_change
-            .as_ref()
-            .is_some_and(|change| change.load(Ordering::Acquire))
-        {
-            return Err("an audio driver operation is already pending".into());
-        }
-        // The vendor may remove the current default render endpoint and restart
-        // the audio service. Retire native IO and its mute lease on the owner
-        // before invoking it, and prevent reacquisition while UAC is pending.
-        self.driver_change = Some(active);
-        self.stop_microphone();
-        let cleanup = self.stop_source_checked().map_or(Ok(()), Err);
-        self.playback = None;
-        if let Some(starting) = self.starting_playback.take() {
-            // A dropped receiver alone cannot prove the opening worker released
-            // its endpoint. Refuse the driver operation if it is still opening.
-            let opened = starting
-                .result
-                .recv_timeout(Duration::from_secs(10))
-                .map_err(|_| "audio output still opening; driver operation refused")?;
-            drop(opened);
-        }
-        self.retire_sessions();
-        self.retire_output();
-        self.local_output.retire(Instant::now());
-        self.publish(self.phase());
-        cleanup
-    }
-    fn driver_change_active(&self) -> bool {
-        self.driver_change
-            .as_ref()
-            .is_some_and(|active| active.load(Ordering::Acquire))
-    }
     fn suspend_for_update(&mut self) -> Result<(), String> {
         let generation = oink_foundation::maintenance::process().generation();
         if let Some((current, result)) = &self.update_cleanup
@@ -920,7 +846,6 @@ impl Owner {
         // Historical diagnostics still prevent unsafe capture reuse, but only
         // this attempt's capture restoration can refuse an explicit Install.
         // Tick and PrepareUpdate can reach the same attempt in either order.
-        self.stop_microphone();
         self.update_suspended = true;
         self.streams.pause_changed(true);
         let cleanup = self.stop_source_checked().map_or(Ok(()), Err);
@@ -936,15 +861,6 @@ impl Owner {
         result
     }
     fn tick(&mut self) {
-        if self.driver_change_active() {
-            return;
-        }
-        if self.driver_change.take().is_some() {
-            self.platform.invalidate_devices();
-            self.discovery.changed();
-            self.refresh_microphone();
-            self.apply();
-        }
         let gate = self.gate.clone();
         let _guard = lock(&gate);
         if oink_foundation::maintenance::process().closed() {
@@ -980,7 +896,6 @@ impl Owner {
             && self.playback.is_none()
             && self.starting_playback.is_none()
             && self.receivers.is_empty()
-            && !self.microphone_live()
             && self.mute_cleanup_error.is_none()
         {
             self.update_activity = None;
@@ -1053,7 +968,6 @@ impl Owner {
         let revision = self.platform.device_revision();
         if revision != self.device_revision {
             self.device_revision = revision;
-            crate::microphone_plugin::devices_changed();
             self.discovery.changed();
             if let Some(previous) = &self.retry_default
                 && self.settings.capture_scope == CaptureScope::DefaultOutput
@@ -1072,7 +986,6 @@ impl Owner {
         let _ = self.exit_volume.refresh(false);
         self.local_output.tick(Instant::now());
         self.refresh_volume_context();
-        self.tick_microphone();
         if self.power_state.sleeping {
             let _ = self.publish_observations();
             self.publish(AudioPhase::SoundSleep);
@@ -1138,7 +1051,6 @@ impl Owner {
             && self.bound_output.is_some()
             && !self.awaiting_output_snapshot
             && !self.restart_playback
-            && !self.driver_change_active()
             && !self.update_suspended
             && !self.paused
             && !self.power_state.sleeping
@@ -1146,9 +1058,6 @@ impl Owner {
             && !self.platform.capture_cleanup_failed()
     }
     fn start_playback(&mut self) -> Result<(), String> {
-        if self.driver_change_active() {
-            return Err("audio driver operation pending".into());
-        }
         let platform = self.platform.clone();
         let output = self.bound_output.as_ref().unwrap().clone();
         let wake = self.streams.wake();
@@ -1625,9 +1534,6 @@ impl Owner {
         self.tick_source_at(Instant::now());
     }
     fn tick_source_at(&mut self, now: Instant) {
-        if self.driver_change_active() {
-            return;
-        }
         if self.retired_capture_off_reason.is_some() {
             self.apply_capture_takeover();
         }
@@ -2079,8 +1985,6 @@ impl Owner {
                 .get(&member.device)
                 .is_none_or(|cached| !Arc::ptr_eq(&cached.facts, facts))
             {
-                // Device metadata changes with facts, not with the 50 Hz mic
-                // health/statistics cadence. Decode its CBOR tree once per fact.
                 let value = (|| {
                     let capabilities = facts.capabilities().ok()?;
                     Some(DeviceOutputs {
@@ -2118,9 +2022,6 @@ impl Owner {
         }
         *lock(&self.state) = Status {
             resolution: self.resolution,
-            microphone_resolution: self.microphone.resolution,
-            microphone_inputs: self.microphone_inputs(),
-            microphone_input: lock(&self.store).settings.microphone.input.clone(),
             audio_activity: self.links.audio_active(),
             suspension: if cleanup_failed {
                 Some(oink_audio::SuspensionReason::MuteReleaseUnconfirmed)

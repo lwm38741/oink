@@ -31,11 +31,6 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Internal continuation; UAC authorizes only a fixed microphone action.
-    #[cfg(windows)]
-    #[command(hide = true)]
-    CompleteMicrophoneInstallation { action: String, token: String },
-
     /// Internal continuation; UAC authorizes only claiming the pre-login identity
     /// for this session's user.
     #[cfg(windows)]
@@ -248,11 +243,6 @@ fn execute() -> anyhow::Result<ExitCode> {
     };
     // The elevated installer must not read/write the user's Oink state or start
     // networking, logging, desktop backends or ordinary CLI configuration.
-    #[cfg(windows)]
-    if let Cmd::CompleteMicrophoneInstallation { action, token } = &cli.cmd {
-        oink_agent::microphone_plugin::complete_windows_installation(action, token).map_err(anyhow::Error::msg)?;
-        return Ok(ExitCode::SUCCESS);
-    }
     // Same: the elevated claim sends one request over the launch pipe and never
     // reads the user's Oink state.
     #[cfg(windows)]
@@ -309,8 +299,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     }
     let mut cfg = AgentConfig::load()?;
     match cli.cmd {
-        #[cfg(windows)]
-        Cmd::CompleteMicrophoneInstallation { .. } => unreachable!("handled before CLI state initialization"),
         #[cfg(windows)]
         Cmd::PreloginClaim => unreachable!("handled before CLI state initialization"),
         #[cfg(windows)]

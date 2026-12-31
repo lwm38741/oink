@@ -27,11 +27,10 @@ export interface AgentState {
   input: T.InputSettings | null;
   launch: T.LaunchAtLoginStatus | null;
   audio: T.AudioStatus | null;
-  microphonePlugin: T.MicrophonePluginStatus | null;
   permissions: T.PermissionItem[];
   /** @deprecated Legacy bottom-centred backend notice; new code must use the in-app oink-ui toast instead. */
 }
-const initial = (): AgentState => ({ launch: null, localPreferences: null, boot: null, cards: null, overview: null, network: null, nearby: null, pairings: null, pairingEvents: [], input: null, audio: null, microphonePlugin:null, permissions: [] });
+const initial = (): AgentState => ({ launch: null, localPreferences: null, boot: null, cards: null, overview: null, network: null, nearby: null, pairings: null, pairingEvents: [], input: null, audio: null,  permissions: [] });
 
 /** A stream belongs to one subscription; a late query cannot select another stream. */
 export function acceptSnapshot<T extends { stream: string; revision: string }>(current: T | null, incoming: T): T | null {
@@ -90,7 +89,6 @@ export function createAgentStore() {
     let handled = false;
     if (publish) eventListeners.forEach(listener => { if (listener(event) === true) handled = true; });
     switch (event.type) {
-      case 'no_shared_microphone': return void toast.info({title:tr('当前没有设备共享麦克风')});
       case 'device_cards': {
         const cards=acceptSnapshot(state.cards,event.data);
         if (cards) cardSignals.seed(cards);
@@ -188,14 +186,6 @@ export function createAgentStore() {
 export const agent = createAgentStore();
 let stopped: (() => void) | null = null;
 let starting: Promise<void> | null = null;
-let microphoneWarmup: ReturnType<typeof setTimeout> | null = null;
-let warmupGeneration=0;
-async function warmMicrophonePlugin(generation:number):Promise<void> {
-  await agent.refresh('microphonePlugin', api.microphonePluginStatus);
-  if(generation===warmupGeneration&&agent.get().microphonePlugin?.refreshing) {
-    microphoneWarmup=setTimeout(()=>{void warmMicrophonePlugin(generation).catch(requestFailure);},750);
-  }
-}
 /** The main shell can show the launch diagnosis before any backend-dependent
  * query runs. A watch on native state also covers errors before WebView creation. */
 export async function waitForStartup(show: (detail: string) => void): Promise<void> {
@@ -230,7 +220,6 @@ export function start(view = 'main'): Promise<void> {
       if(view!=='main'&&view!=='panel'){await agent.refresh('localPreferences',()=>call<import('../settings/model').LocalPreferences>('ui_preferences'));return;}
       const settle = (queries: Promise<void>[]) => Promise.allSettled(queries.map(p => p.catch(requestFailure)));
       void settle([
-        warmMicrophonePlugin(warmupGeneration),
         agent.refresh('network', api.networkInfo), agent.refresh('nearby', pairingApi.nearby), agent.refresh('pairings', pairingApi.pairings),
       ]);
       await settle([
@@ -245,5 +234,5 @@ export function start(view = 'main'): Promise<void> {
   })();
   return starting;
 }
-export function stop() { warmupGeneration++; if(microphoneWarmup!==null)clearTimeout(microphoneWarmup); microphoneWarmup=null; stopped?.(); stopped = null; starting = null; agent.reset(); }
+export function stop() { stopped?.(); stopped = null; starting = null; agent.reset(); }
 export function useAgent(): AgentState { return useSyncExternalStore(agent.subscribe, agent.get); }

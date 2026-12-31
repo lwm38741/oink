@@ -610,15 +610,6 @@ impl AgentApi for RemoteApi {
     fn restart_system(&self) -> ApiResult<()> {
         self.call(Request::RestartSystem)
     }
-    fn microphone_plugin_status(&self) -> ApiResult<crate::microphone_plugin::MicrophonePluginStatus> {
-        self.call(Request::MicrophonePluginStatus)
-    }
-    fn microphone_plugin_action(
-        &self,
-        action: crate::microphone_plugin::Action,
-    ) -> ApiResult<crate::microphone_plugin::MicrophonePluginStatus> {
-        self.call(Request::MicrophonePluginAction { action })
-    }
     fn refresh_audio_devices(&self) -> ApiResult<()> {
         self.call(Request::RefreshAudioDevices)
     }

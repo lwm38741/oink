@@ -36,7 +36,6 @@ pub use oink_input::dispatch_raw_clip_guard;
 mod audio;
 pub mod backend;
 
-pub mod microphone_plugin;
 pub mod streams;
 pub mod threads;
 

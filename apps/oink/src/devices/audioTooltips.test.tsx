@@ -2,12 +2,11 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { OinkProvider } from 'oink-ui';
-import { DeviceItem, audioTooltip, microphoneState } from './DeviceList';
+import { DeviceItem, audioTooltip } from './DeviceList';
 import { setLanguage } from '../i18n';
 import type { Device } from './types';
 
 const base:Device={id:'peer',name:'Peer',os:'win',group:'online',ip:'',port:0,latency:1,lastSeen:null,cursor:'remote',screen:'shared',mouse:'shared',keyboard:'shared',gameMode:null,speaker:{mode:'unused',volume:70,muted:false}};
-const source={captureActive:true,consumerActive:true,receivingActive:true,mode:'source',volume:100,muted:false,permissionGranted:true,virtualReady:true,canSetVolume:true} as const;
 const copy={
   local:['Speaker: Local','扬声器：本地','スピーカー：ローカル','스피커: 로컬'],
   forward:['Speaker: Forwarding to Studio','扬声器：转发到 Studio','スピーカー：Studio に転送','스피커: Studio에 전달'],
@@ -37,7 +36,7 @@ beforeAll(()=>Object.defineProperty(window,'matchMedia',{value:()=>({matches:fal
 afterEach(()=>{cleanup();vi.useRealTimers();setLanguage('en');});
 it.each((['en','zh-Hans','ja','ko'] as const).flatMap((language,index)=>cases.map(c=>({...c,language,index}))))('$language $name shows only the state and its available gestures',async c=>{
   vi.useFakeTimers();setLanguage(c.language);
-  const {container}=render(<OinkProvider><DeviceItem d={c.device} exitName={c.exit} now={0} selected={false} collapsed={false} onSelect={()=>{}} onToggle={()=>{}} onSpeaker={()=>{}} onMicrophone={()=>{}}/></OinkProvider>);
+  const {container}=render(<OinkProvider><DeviceItem d={c.device} exitName={c.exit} now={0} selected={false} collapsed={false} onSelect={()=>{}} onToggle={()=>{}} onSpeaker={()=>{}}/></OinkProvider>);
   fireEvent.pointerEnter(container.querySelectorAll('.dev-ico')[2],{pointerType:'mouse'});
   await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
   const lines=Array.from(screen.getByRole('tooltip').querySelectorAll('.dev-ico__tip > span')).map(el=>el.textContent);
@@ -90,35 +89,8 @@ it.each((['keyboard','mouse'] as const).flatMap(kind=>[
   expect(toggle).not.toHaveBeenCalled();expect(grant).not.toHaveBeenCalled();
 });
 
-it.each((['en','zh-Hans','ja','ko'] as const).flatMap(language=>(['source','receiver','muted','idle'] as const).map(mode=>({language,mode}))))('preserves $mode microphone state for the menu in $language, outside the status strip',({language,mode})=>{
-  setLanguage(language);
-  const d={...base,microphone:{...source,mode,waitingForSource:mode==='idle'}};
-  const {container}=render(<OinkProvider><DeviceItem d={d} now={0} selected={false} collapsed={false} onSelect={()=>{}} onMicrophone={()=>{}}/></OinkProvider>);
-  expect(container.querySelector('.dev-ico[data-glyph="microphone"]')).toBeNull();
-  const copy={en:'No device is currently sharing a microphone','zh-Hans':'当前没有设备共享麦克风',ja:'現在マイクを共有しているデバイスはありません',ko:'현재 마이크를 공유하는 기기가 없습니다'};
-  if(mode==='idle')expect(microphoneState(d)).toBe(copy[language as keyof typeof copy]);
-  else expect(microphoneState(d)).toContain({en:'Microphone','zh-Hans':'麦克风',ja:'マイク',ko:'마이크'}[language as keyof typeof copy]);
-});
-
-it('gives the reason when the speaker or microphone is unavailable',()=>{
+it('gives the reason when the speaker is unavailable',()=>{
   setLanguage('zh-Hans');
   expect(audioTooltip({...base,speaker:{...base.speaker,mode:'fault'},faults:{speaker:'清理未完成'}},null)[0]).toBe('扬声器：不可用，清理未完成');
   expect(audioTooltip({...base,speaker:{...base.speaker,mode:'forwarding',selectedExitUnavailable:true}},null)[0]).toBe('扬声器：不可用，所选出口不可用');
-  expect(microphoneState({...base,microphone:{...source,fault:{code:'device_unavailable'}}} as Device)).toBe('麦克风：不可用，设备不可用');
-  expect(microphoneState({...base,microphone:{...source,permissionGranted:false}})).toBe('麦克风：不可用，系统权限被拒绝');
-});
-
-
-it('explains a microphone forwarding loopback selection in every locale',()=>{
-  const copy = {
-    'zh-Hans':'麦克风：不可用，请在来源设备选择硬件麦克风，不能共享虚拟回环输入',
-    en:'Microphone: Unavailable (Select a hardware microphone on the source device; a virtual loopback input cannot be shared)',
-    ja:'マイク：利用不可（送信元デバイスでハードウェアマイクを選択してください。仮想ループバック入力は共有できません）',
-    ko:'마이크: 사용 불가(소스 기기에서 하드웨어 마이크를 선택하세요. 가상 루프백 입력은 공유할 수 없습니다)',
-  };
-  for (const locale of Object.keys(copy) as (keyof typeof copy)[]) {
-    setLanguage(locale);
-    expect(microphoneState({...base,microphone:{...source,fault:{code:'microphone_loopback'}}} as Device)).toBe(copy[locale]);
-  }
-  setLanguage('zh-Hans');
 });

@@ -5,8 +5,6 @@ import { Accordion, Button, Group, Icon, Input, Row, Select, Switch, toast } fro
 import type { Platform } from '../window/DesktopWindow';
 import { api as backend } from '../api/client';
 import { agent, useAgent } from '../api/store';
-import { MicrophoneInput } from './MicrophoneInput';
-import { VirtualMicrophoneDescription, VirtualMicrophone, MicrophonePermission } from './VirtualMicrophone';
 import { GainControl } from './GainControl';
 import { KeyMapControl } from './KeyMap';
 import { PermissionRow } from '../permissions/PermissionRow';
@@ -158,9 +156,6 @@ export function SettingsPage({ open, platform, api, query, jump, onActive, perms
                 };
             case 'pointerGain':
                 return { node: <GainControl label={label} value={prefs.pointerGain} onChange={(v) => set('pointerGain', v)} onCommit={(v) => onLog(tr('被控时指针速度增益 → {0}x', v.toFixed(2)))}/> };
-            case 'virtualMicrophone': return {desc:<VirtualMicrophoneDescription windows={platform==='win'}/>,node:<VirtualMicrophone windows={platform==='win'} active={open}/>};
-            case 'microphoneInput': return {node:<MicrophoneInput/>};
-            case 'microphonePermission': return {node:<MicrophonePermission/>};
             case 'audioEncodingQuality': return {node:<Select size="sm" aria-label={label} value={prefs.audioEncodingQuality} onChange={(v) => set('audioEncodingQuality', v as Prefs['audioEncodingQuality'])} options={[{value:'smooth',label:tr('流畅')},{value:'quality',label:tr('质量')},{value:'lossless',label:tr('无损')}]}/>};
             case 'audioDevice': {
                 const list = agentState.audio?.devices.find(d => d.device.map(v => v.toString(16).padStart(2, '0')).join('') === agentState.overview?.this_device.id)?.outputs ?? [];
@@ -241,7 +236,7 @@ export function SettingsPage({ open, platform, api, query, jump, onActive, perms
                     const c = control(i, label);
                     const desc = c.desc ?? (i.desc ? hl(text(i.desc, platform), query) : undefined);
                     const node = api.canEdit(i.id) || ['touchpadInject','nativeMultifinger','macScrollFeel'].includes(i.id) ? c.node : <span className="setp__note">{tr('不可用')}</span>;
-                    const marks = { id: i.id === 'virtualMicrophone' ? 'settings-virtual-microphone' : undefined, 'data-item': i.id, 'data-parent': i.parent, 'data-flash': flash?.id === i.id ? flash.n : undefined, onAnimationEnd: () => setFlash(null) };
+                    const marks = { 'data-item': i.id, 'data-parent': i.parent, 'data-flash': flash?.id === i.id ? flash.n : undefined, onAnimationEnd: () => setFlash(null) };
                     if (c.panel)
                         return (<Accordion key={i.id} {...marks} variant="plain" headingLevel={3} className="setp__row setp__acc" items={[{ value: i.id, content: node,
                             title: <span className="ok-row__text"><span className="ok-row__label">{hl(label, query)}</span>{desc && <span className="ok-row__desc">{desc}</span>}</span> }]}/>);

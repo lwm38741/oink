@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Confirmer, OinkProvider, Toaster, mergeRefs, toast } from 'oink-ui';
-import { ApiFailure, api, shell } from './api/client';
+import { Confirmer, OinkProvider, Toaster, mergeRefs } from 'oink-ui';
+import { api, shell } from './api/client';
 import { agent, reportBackendFailure, start, useAgent } from './api/store';
 import { inTauri } from './api/transport';
 import { presentControls, resourceAction } from './devices/project';
@@ -13,7 +13,7 @@ import { ControlActions, type ControlAction } from './devices/controlActions';
 import { controlCommand, controlObservation, refusalFor, volumeFacts } from './devices/controlPlan';
 import { canDisableInput, toggleShare } from './devices/data';
 import type { ShareKind, ShareValue } from './devices/data';
-import type { SpeakerAction, MicrophoneAction } from './devices/VolumeRow';
+import type { SpeakerAction } from './devices/VolumeRow';
 import { StartupPanel } from './window/StartupPanel';
 import { DesktopWindow } from './window/DesktopWindow';
 import { ResizeEdges } from './window/ResizeEdges';
@@ -31,7 +31,6 @@ import { SettingsPage, type SettingsJump, type PermState } from './settings/Sett
 import { usePreferences } from './settings/model';
 import type { PermissionId } from './settings/prefs';
 import type { SectionId } from './settings/schema';
-import { problemText, tr, useLanguage } from './i18n';
 import { version } from './version';
 import './settings/settings.css';
 async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
@@ -58,10 +57,10 @@ export function App() {
                 await api.lockFocusTo(device);
                 return {type:'device_control_completed',data:{requestId,result:{outcome:'applied'}}};
             }
-            if(action.kind==='speakerVolume'||action.kind==='microphoneVolume'){
-                const facts=volumeFacts(cards,device,action.kind==='microphoneVolume');
+            if(action.kind==='speakerVolume'){
+                const facts=volumeFacts(cards,device);
                 if(!facts)return refused('stale_revision'); // rebase if facts changed since observation
-                if(action.kind==='speakerVolume'?facts.exit!==action.output:card.status?.microphone?.mode!=='source')return refused('route_changed');
+                if(facts.exit!==action.output)return refused('route_changed');
                 return facts.exit?api.setExitVolume(requestId,facts.token,action.volume,action.muted)
                     :api.setForwardingControls(requestId,facts.token,action.volume,action.muted,action.deferPersistence===true);
             }
@@ -69,10 +68,8 @@ export function App() {
             if(command?.kind!=='invoke')return refused(refusalFor(command,action));
             return api.invokeCard(requestId,command.token);
         },
-        refresh:()=>agent.query('cards',api.deviceCards),show:setControlTargets,fail:(reason,action)=>{
-            if(action.kind==='microphone'||action.kind==='microphoneVolume') {
-                toast.danger({title:tr('无法更改麦克风设置'),description:problemText(reason)});
-            } else agent.fail(reason);
+        refresh:()=>agent.query('cards',api.deviceCards),show:setControlTargets,fail:(reason)=>{
+            agent.fail(reason);
         },
     }));
     useEffect(()=>agent.onEvent(event=>{
@@ -181,34 +178,10 @@ export function App() {
             muted:action.type==='mute'?!d.speaker.muted:false,final:action.type==='mute'||action.final===true,
             deferPersistence:action.type==='volume'&&action.dragging===true&&d.speaker.mode!=='exit'});
     };
-    const microphone = (id:string,action:MicrophoneAction)=>{
-        const d=currentDevices().find(d=>d.id===id);
-        if(!d)return;
-        const install=()=>{setNavMode('settings');setNavOpen(true);setJump({section:'audio',item:'virtualMicrophone',n:Date.now()});};
-        if(action==='install') {if(d.group==='self')install();return;}
-        if(action==='receive' && !d.microphone?.virtualReady || action==='shared' && !d.microphone?.permissionGranted) {
-            const receive=action==='receive';
-            // Settings only manage this device, so a remote fix names the device instead of offering a button.
-            if(d.group!=='self') {
-                toast.warning({title:receive?tr('请在 {0} 上安装虚拟麦克风',d.name):tr('请在 {0} 上授予麦克风权限',d.name)});
-                return;
-            }
-            toast.warning({title:receive?tr('未安装虚拟麦克风'):tr('未获取麦克风权限'),
-                action:{label:receive?tr('安装'):tr('授权'),onClick:receive?install:()=>grantDevicePermission(id,'microphone')}});
-            return;
-        }
-        if(action==='shared'||action==='local'||action==='receive') {
-            controls.set(id,{kind:'microphone',mode:action==='shared'?'source':action==='local'?'muted':'receiver'});return;
-        }
-        if(!d.microphone)return;
-        controls.set(id,{kind:'microphoneVolume',volume:action.type==='mute'?d.microphone.volume:action.value,
-            muted:action.type==='mute'?!d.microphone.muted:false,final:action.type==='mute'||action.final===true});
-    };
-    const grantDevicePermission=(id:string,kind:'input_monitoring'|'microphone')=>{
+    const grantDevicePermission=(id:string,kind:'input_monitoring')=>{
         if(!state.cards?.cards.some(c=>c.device===id&&c.isSelf))return;
         void api.requestPermission(kind).then(()=>agent.query('permissions',api.permissions)).catch(error=>{
-            if(kind==='microphone')toast.danger({title:tr('无法更改麦克风设置'),description:problemText(error instanceof ApiFailure?error.problem.code:'backend_failed')});
-            else fail(error);
+            fail(error);
         });
     };
     const grant = async (id: PermissionId) => {
@@ -222,9 +195,9 @@ export function App() {
     };
     const accessibilityGrant = useGrant(grant, openPermissionSettings);
     const menu: Omit<SideContextMenuProps, "children"> = {
-        devices, onScreensHidden: (id, hidden) => changeShare(id, "screen", hidden ? "disabled" : "shared"),
+        devices,
         requests: pairing.requests, nearby: pairing.nearby, onShare: changeShare,
-        onGameMode: (id, mode) => { void invoke(id, 'game', mode); }, onSpeaker: speaker, onMicrophone: microphone, onGrantPermission: grantDevicePermission,
+        onGameMode: (id, mode) => { void invoke(id, 'game', mode); }, onSpeaker: speaker, onGrantPermission: grantDevicePermission,
         onPause: (id, paused) => { void invoke(id, 'pause', paused); }, onLeave: setLeaveId,
         onEditAddress: id => { const device=devices.find(d=>d.id===id); if(device)void address.open(device); },
         onShowWindow: () => { void shell.open('main').catch(fail); },
@@ -261,7 +234,7 @@ export function App() {
                     } }} version={(state.boot?.version ?? version) + " Lite"} sideExtra={navMode === 'add' ? <SelfInfo container={winEl}/> : null}  titleCenter={self?.paused ? <span className="win__paused"><PauseGlyph/>{tr('共享已暂停')}</span> : null} navBack={!remotePaused && platform === 'win' && navMode !== 'devices' ? { title: navMode === 'add' ? tr('添加设备') : tr('设置'), label: tr('返回设备列表'), onBack: () => setNavMode('devices') } : null} nav={collapsed => remotePaused ? null : <>
           <div className="nav-stack">
             {platform === 'win' && <RequestsGroup pairing={pairing} collapsed={collapsed} onExpand={() => setNavOpen(true)} hidden={navMode === 'settings'}/>}
-            <div className="nav-view" key={navMode} data-view={navMode} data-anim={navSwitched ? '' : undefined}>{platform === 'mac' && <><AddHead open={navMode !== 'devices'} title={navMode === 'add' ? tr('添加设备') : tr('设置')} onBack={() => setNavMode('devices')}/><RequestsGroup pairing={pairing} collapsed={collapsed} onExpand={() => setNavOpen(true)} hidden={navMode === 'settings'}/></>}{navMode === 'add' ? <AddPanel pairing={pairing}/> : navMode === 'settings' ? <SettingsNav platform={platform} query={query} onQuery={setQuery} active={section} onJump={id => setJump({ section: id, n: Date.now() })}/> : <DeviceList onGrantPermission={grantDevicePermission} onGrantAccessibility={() => { void accessibilityGrant.grant('accessibility'); }} devices={devices} selectedId={selectedDevice} onSelect={id => { setNavOpen(true); setSelectedDevice(selectedDevice === id ? null : id); }} onToggle={toggle} onPause={menu.onPause} onSpeaker={menu.onSpeaker} onMicrophone={menu.onMicrophone} collapsed={collapsed} now={Date.now()} onReorder={(id, placement) => api.moveDeviceOrder(id, placement)}/>}</div>
+            <div className="nav-view" key={navMode} data-view={navMode} data-anim={navSwitched ? '' : undefined}>{platform === 'mac' && <><AddHead open={navMode !== 'devices'} title={navMode === 'add' ? tr('添加设备') : tr('设置')} onBack={() => setNavMode('devices')}/><RequestsGroup pairing={pairing} collapsed={collapsed} onExpand={() => setNavOpen(true)} hidden={navMode === 'settings'}/></>}{navMode === 'add' ? <AddPanel pairing={pairing}/> : navMode === 'settings' ? <SettingsNav platform={platform} query={query} onQuery={setQuery} active={section} onJump={id => setJump({ section: id, n: Date.now() })}/> : <DeviceList onGrantPermission={grantDevicePermission} onGrantAccessibility={() => { void accessibilityGrant.grant('accessibility'); }} devices={devices} selectedId={selectedDevice} onSelect={id => { setNavOpen(true); setSelectedDevice(selectedDevice === id ? null : id); }} onToggle={toggle} onPause={menu.onPause} onSpeaker={menu.onSpeaker} collapsed={collapsed} now={Date.now()} onReorder={(id, placement) => api.moveDeviceOrder(id, placement)}/>}</div>
           </div>
         </>}>
         {remotePaused && <StartupPanel raw="rdp"/>}
@@ -283,3 +256,4 @@ export function App() {
     </div>
   </OinkProvider>;
 }
+import { tr, useLanguage } from './i18n';

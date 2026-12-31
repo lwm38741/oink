@@ -331,9 +331,9 @@ fn platform_permission_kinds(os: Os, macos_major: i64) -> &'static [PermissionKi
     match os {
         // Local Network privacy and its Settings pane were introduced in macOS 15.
         // Earlier releases must not ask users to grant a permission that does not exist.
-        Os::Macos if macos_major >= 15 => &[Accessibility, InputMonitoring, LocalNetwork, Microphone],
-        Os::Macos => &[Accessibility, InputMonitoring, Microphone],
-        Os::Windows => &[Firewall, SystemService, Microphone],
+        Os::Macos if macos_major >= 15 => &[Accessibility, InputMonitoring, LocalNetwork],
+        Os::Macos => &[Accessibility, InputMonitoring],
+        Os::Windows => &[Firewall, SystemService],
         Os::Linux | Os::Other => &[],
     }
 }
@@ -374,10 +374,7 @@ fn permission_request_action(
         PermissionRequestOutcome::Unavailable => open_settings(),
         PermissionRequestOutcome::MayPrompt
             if before == PermissionState::Denied
-                && matches!(
-                    kind,
-                    PermissionKind::LocalNetwork | PermissionKind::AudioCapture | PermissionKind::Microphone
-                ) =>
+                && matches!(kind, PermissionKind::LocalNetwork | PermissionKind::AudioCapture) =>
         {
             // A prior, observed decision cannot be re-prompted by these APIs.
             // A denial resulting from THIS request must not take this branch.
@@ -397,15 +394,10 @@ pub(crate) fn permission_items(node: &Node) -> Vec<PermissionItem> {
         } else {
             crate::windows_permissions::Observation::UNKNOWN
         };
-        let mut items = observed.items(
+        let items = observed.items(
             node.links()
                 .is_ok_and(|links| links.links().ready_count() > 0 && links.tcp_inbound_verified()),
         );
-        items.push(PermissionItem {
-            kind: PermissionKind::Microphone,
-            state: PermissionState::Granted,
-            required: false,
-        });
         return items;
     }
     platform_permission_kinds(os, major)
@@ -419,19 +411,9 @@ pub(crate) fn permission_items(node: &Node) -> Vec<PermissionItem> {
                 PermissionKind::InputMonitoring => p.input_monitoring,
                 #[cfg(target_os = "macos")]
                 PermissionKind::LocalNetwork if node.inner.native_services => mac_permissions::local_network_state(),
-                PermissionKind::Microphone if node.inner.native_services => {
-                    match oink_audio::microphone::permission() {
-                        oink_audio::microphone::Permission::Granted
-                        | oink_audio::microphone::Permission::SystemControlled => PermissionState::Granted,
-                        oink_audio::microphone::Permission::Denied | oink_audio::microphone::Permission::Restricted => {
-                            PermissionState::Denied
-                        }
-                        _ => PermissionState::NotDetermined,
-                    }
-                }
                 _ => PermissionState::NotDetermined,
             },
-            required: !matches!(kind, PermissionKind::SystemService | PermissionKind::Microphone),
+            required: !matches!(kind, PermissionKind::SystemService),
         })
         .collect()
 }
@@ -993,13 +975,6 @@ impl AgentApi for Node {
             .refresh_devices()
             .map_err(unavailable)
     }
-    fn set_microphone_input(&self, input: Option<String>) -> ApiResult<()> {
-        self.edit_device_option(
-            self.id().into(),
-            dto::LocalOption::MicrophoneInput,
-            input.map(oink_protocol::v1::schema::Text::<512>).write(),
-        )
-    }
     fn set_audio_settings(&self, settings: PreferencePatch<oink_audio::Settings>) -> ApiResult<()> {
         let audio = self.inner.audio.get().ok_or_else(|| unavailable("音频尚未启动"))?;
         audio.configure(settings.clone()).map_err(|error| {
@@ -1265,30 +1240,6 @@ impl AgentApi for Node {
             message: "System restart unavailable".into(),
         })
     }
-    fn microphone_plugin_status(&self) -> ApiResult<crate::microphone_plugin::MicrophonePluginStatus> {
-        Ok(if self.inner.native_services {
-            crate::microphone_plugin::status()
-        } else {
-            crate::microphone_plugin::MicrophonePluginStatus::default()
-        })
-    }
-    fn microphone_plugin_action(
-        &self,
-        action: crate::microphone_plugin::Action,
-    ) -> ApiResult<crate::microphone_plugin::MicrophonePluginStatus> {
-        if !self.inner.native_services {
-            return Err(ApiError::Unsupported {
-                message: "Native installation unavailable".into(),
-            });
-        }
-        let audio = self.inner.audio.get().ok_or_else(|| ApiError::Internal {
-            message: "Audio owner unavailable".into(),
-        })?;
-        let result = crate::microphone_plugin::request_with_audio(action, audio)
-            .map_err(|message| ApiError::Internal { message })?;
-        let _ = self.refresh_audio_devices();
-        Ok(result)
-    }
 
     fn request_permission(&self, kind: PermissionKind) -> ApiResult<()> {
         let (os, major) = local_permission_platform();
@@ -1326,13 +1277,6 @@ impl AgentApi for Node {
                     let granted = match kind {
                         PermissionKind::Accessibility => mac_permissions::request_accessibility(),
                         PermissionKind::InputMonitoring => mac_permissions::request_input_monitoring(),
-                        PermissionKind::Microphone => {
-                            if let Err(error) = oink_audio::microphone::request_permission() {
-                                tracing::warn!(%error, "microphone authorization request unavailable");
-                                return Unavailable;
-                            }
-                            oink_audio::microphone::permission() == oink_audio::microphone::Permission::Granted
-                        }
                         PermissionKind::AudioCapture => {
                             if let Err(error) = oink_audio::request_capture_permission() {
                                 tracing::warn!(%error, "system audio authorization request unavailable");
@@ -1670,18 +1614,15 @@ mod permission_tests {
 
     #[test]
     fn platform_permission_sets_match_existing_os_permissions() {
-        assert_eq!(
-            platform_permission_kinds(Os::Windows, 0),
-            &[Firewall, SystemService, Microphone]
-        );
+        assert_eq!(platform_permission_kinds(Os::Windows, 0), &[Firewall, SystemService]);
         assert_eq!(
             platform_permission_kinds(Os::Macos, 14),
-            &[Accessibility, InputMonitoring, Microphone]
+            &[Accessibility, InputMonitoring]
         );
         for major in [15, 26] {
             assert_eq!(
                 platform_permission_kinds(Os::Macos, major),
-                &[Accessibility, InputMonitoring, LocalNetwork, Microphone]
+                &[Accessibility, InputMonitoring, LocalNetwork]
             );
         }
         for os in [Os::Linux, Os::Other] {

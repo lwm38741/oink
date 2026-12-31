@@ -12,7 +12,7 @@
 pub mod config;
 pub mod contacts;
 pub mod control;
-pub mod damping;
+
 pub mod display_layout;
 pub mod hotkey;
 pub mod input;
@@ -24,7 +24,7 @@ pub mod simple_layout;
 pub use config::{ButtonHandoff, Os, RouterConfig, RoutingSettings};
 pub use display_layout::{LayoutModel, TopologyLayout};
 pub use hotkey::{Chord, ChordError, HotkeyBinding, Hotkeys, Mods};
-pub use layout::{LayoutQuery, ScreenId, ScreenPos, StepResult};
+pub use layout::{LayoutQuery, ScreenId, ScreenPos};
 pub use router::keyboard::{KEYBOARD_RELEASE_HOLD_US, KEYBOARD_RELEASE_KEYS};
 pub use router::{
     Delivery, FocusInfo, FocusLockError, GameMode, GameModeStatus, GroupFocusStatus, Micros, Output,

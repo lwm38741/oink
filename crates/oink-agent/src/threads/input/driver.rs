@@ -18,7 +18,6 @@ use std::{
 enum ModeDispatch {
     Queued = 0,
     Callback = 1,
-    ClipCheck = 2,
 }
 #[derive(Default)]
 struct Pair {
@@ -72,7 +71,6 @@ pub(super) struct Driver {
     capture_detector: ScopedCaptureDetector,
 
     clip_poll_at: Instant,
-    clip_available: bool,
 
     cursor: cursor::State,
     relative_capture: bool,
@@ -188,7 +186,6 @@ impl Driver {
         let online = BTreeSet::from([local]);
         let mut router = Router::new(config, Arc::new(layout.topology.with_online(online.clone())));
         router.set_local_input_transform(snapshots.local_input_transform.clone());
-        router.enable_system_clip_recheck(os == Os::Windows);
         router.set_volume_notifications_probe(Arc::new(oink_audio::device_notifications::recent_windows_notifications));
         router.set_settings((*settings).clone());
         let native = inject.backend();
@@ -224,7 +221,6 @@ impl Driver {
             capture_detector: Default::default(),
 
             clip_poll_at: now,
-            clip_available: true,
 
             cursor: Default::default(),
             relative_capture: false,
@@ -659,10 +655,7 @@ impl Driver {
         }
         self.status_dirty |= !matches!(
             command,
-            InputCommand::PointerSample { .. }
-                | InputCommand::EdgeResistance(_)
-                | InputCommand::VolumeExit(..)
-                | InputCommand::EventFrequency(_)
+            InputCommand::PointerSample { .. } | InputCommand::VolumeExit(..) | InputCommand::EventFrequency(_)
         );
         match command {
             InputCommand::ReceiveEmergency { reply } => {
@@ -879,7 +872,6 @@ impl Driver {
                 }
             }
             InputCommand::DiagnosticsSnapshot => {}
-            InputCommand::EdgeResistance(regions) => self.adapter.router_mut().set_edge_resistance_regions(regions),
             InputCommand::PointerSample { scope, sample, hidden } => self.pointer_sample(scope, sample, hidden),
             InputCommand::VolumeExit(exit, keep) => {
                 self.adapter.router_mut().set_volume_exit_probe(Arc::new(move || {
@@ -1223,24 +1215,12 @@ impl Driver {
         if self.paused || self.stopping || self.adapter.router().config().os != Os::Windows {
             return;
         }
-        let pending = self.adapter.router().system_clip_recheck_pending();
-        match self.inject.backend().system_cursor_clip() {
-            Ok(clip) => {
-                self.clip_available = true;
-                let before = self.adapter.router().system_cursor_clip_status().0;
-                self.adapter.router_mut().set_system_cursor_clip(clip);
-                if self.adapter.router().system_cursor_clip_status().0 != before {
-                    self.cursor.revision = self.cursor.revision.wrapping_add(1);
-                }
-                self.adapter.router_mut().resume_system_clip_motion();
-                if pending {
-                    // A deferred local edge still belongs to the capture owner.
-                    // Park before publishing FocusEnter even if an older worker
-                    // injection/restore is blocked. This is outside the LL hook.
-                    self.outputs_at(None, ModeDispatch::ClipCheck);
-                }
+        if let Ok(clip) = self.inject.backend().system_cursor_clip() {
+            let before = self.adapter.router().system_cursor_clip_status().0;
+            self.adapter.router_mut().set_system_cursor_clip(clip);
+            if self.adapter.router().system_cursor_clip_status().0 != before {
+                self.cursor.revision = self.cursor.revision.wrapping_add(1);
             }
-            Err(_) => self.clip_available = false, // A failed query is not evidence of release.
         }
     }
     fn message(&mut self, peer: DeviceId, message: Message) {
@@ -1631,16 +1611,6 @@ impl Driver {
             .next_deadline()
             .map(|at| self.start + Duration::from_micros(at))
             .into_iter()
-            .chain(
-                self.adapter
-                    .router()
-                    .system_clip_recheck_pending()
-                    .then_some(if self.clip_available {
-                        self.now
-                    } else {
-                        self.clip_poll_at
-                    }),
-            )
             .chain(self.cursor.pending.as_ref().and_then(|p| p.retry))
             .chain(self.cursor.pending.as_ref().map(|p| p.at + cursor::MAX_WAIT))
             .chain(self.motion.as_ref().map(|_| self.budget.ready_at(self.now)))
@@ -1932,9 +1902,7 @@ impl CaptureLoop for Driver {
             self.scheduler.late_max = self.scheduler.late_max.max(now - due);
         }
         self.refresh();
-        if (self.cursor.pending.is_none() && now >= self.clip_poll_at)
-            || (self.clip_available && self.adapter.router().system_clip_recheck_pending())
-        {
+        if self.cursor.pending.is_none() && now >= self.clip_poll_at {
             self.refresh_system_cursor_clip();
         }
         self.check_backlog(now);

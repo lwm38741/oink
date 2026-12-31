@@ -1,4 +1,3 @@
-import {ApiFailure} from '../api/transport';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceControlReply, DeviceControlResult } from '../api/cards';
 import { ControlActions, CONTROL_TIMEOUT_MS, controlResource, type ControlAction } from './controlActions';
@@ -27,8 +26,7 @@ it.each<ControlAction>([
   mouse('local'),{kind:'card',resource:'keyboard',desired:'disabled'},
   {kind:'card',resource:'game',desired:'on'},
   {kind:'card',resource:'screen',desired:'locked'},{kind:'card',resource:'pause',desired:true},
-  {kind:'speaker',mode:'exit'},{kind:'microphone',mode:'source'},volume(90),
-  {kind:'microphoneVolume',volume:110,muted:true},
+  {kind:'speaker',mode:'exit'},volume(90),
 ])('shows and sends $kind immediately, with no acknowledgement dependency',action=>{
   const o=owner();o.controller.set('a',action);
   expect(o.controller.targets().get('a')).toEqual([action]);
@@ -40,9 +38,8 @@ it('never blocks unrelated resources or devices',()=>{
   o.controller.set('a',mouse('local'));
   o.controller.set('a',{kind:'card',resource:'keyboard',desired:'local'});
   o.controller.set('a',{kind:'speaker',mode:'exit'});
-  o.controller.set('a',{kind:'microphone',mode:'source'});
   o.controller.set('b',mouse('local'));
-  expect(o.writes).toHaveLength(5);
+  expect(o.writes).toHaveLength(4);
   o.controller.dispose();
 });
 it.each([true,false])('keeps the latest intent over earlier cards and receipts (cards first=%s)',cardsFirst=>{
@@ -159,15 +156,6 @@ it('sends a superseding intent after an uncertain failure even when the last rep
   expect(o.writes.map(w=>w.action)).toEqual([mouse('local'),mouse('shared')]);
   expect(o.controller.targets().get('a')).toEqual([mouse('shared')]);
   o.controller.dispose();
-});
-
-it.each(['microphone','microphoneVolume'] as const)('preserves typed %s failures for its toast without replacing them with unknown',async kind=>{
-  const action:ControlAction=kind==='microphone'?{kind,mode:'receiver'}:{kind,volume:80,muted:false};
-  const fail=vi.fn();
-  const c=new ControlActions({read:()=>({token:'v1',matches:false}),send:async()=>{throw new ApiFailure({code:'internal',problem:{code:'permission_denied',unknownCode:null,nativeCode:null,retryAfterMs:null}});},refresh:async()=>{},show:()=>{},fail});
-  c.set('a',action);await Promise.resolve();
-  expect(fail).toHaveBeenCalledExactlyOnceWith('permission_denied',action);
-  expect(c.targets().size).toBe(0);c.dispose();
 });
 
 it('coalesces waiting volumes, refreshes once per intent, and bounds a permanently missing owner',async()=>{

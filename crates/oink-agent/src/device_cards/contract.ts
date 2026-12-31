@@ -93,22 +93,6 @@ export interface SpeakerCard extends ResourceCard<
     muted: boolean; // forwarding mute, independent of gain/OS mute
   } | null;
 }
-export interface MicrophoneCard {
-  fault: ResourceFault | null;
-  receivingActive: boolean;
-  mode: "unavailable" | "idle" | "source" | "receiver" | "muted";
-  permissionGranted: boolean;
-  virtualReady: boolean;
-  captureActive: boolean;
-  consumerActive: boolean;
-  sourceDevice: DeviceKey | null;
-  sourceName: string | null;
-  shareAction: CardAction;
-  localAction: CardAction;
-  receiveAction: CardAction;
-  controlsToken: string | null;
-  forwarding: SpeakerCard["forwarding"];
-}
 export interface DeviceCardActions {
   screenShared: CardAction;
   screenLocal: CardAction;
@@ -132,7 +116,6 @@ export interface DeviceCardStatus {
     disabled: boolean | null;
   };
   speaker: SpeakerCard;
-  microphone?: MicrophoneCard; // absent on older local backends
   game: { preference: "auto" | "on" | "off" | null; active: boolean | null;
           detected: boolean | null; actions: Record<"auto" | "on" | "off", CardAction> };
 }

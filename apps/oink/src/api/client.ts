@@ -39,12 +39,9 @@ export const api = {
   inputSettings: () => call<T.InputSettings>("input_settings").then(requireInput),
   setInputSettings: (settings: Partial<T.InputSettings>) => call<null>("set_input_settings", { settings }),
 
-  setMicrophoneInput: (input: string | null) => call<null>("set_microphone_input", {input}),
   audioStatus: () => call<T.AudioStatus>("audio_status"),
   // Call only after the user confirms the restart dialog.
   restartSystem: () => call<null>("restart_system"),
-  microphonePluginStatus: () => call<T.MicrophonePluginStatus>("microphone_plugin_status"),
-  microphonePluginAction: (action:'install'|'uninstall') => call<T.MicrophonePluginStatus>("microphone_plugin_action",{action}),
 
   setAudioSettings: (settings: Partial<T.AudioSettings>) => call<null>("set_audio_settings", { settings }),
 

@@ -891,8 +891,6 @@ pub enum HotkeyAction {
     OpenWindow,
     /// 锁定当前焦点机并发送原始相对位移，再按一次恢复普通指针。
     ToggleGameMode,
-    /// Toggle forwarding mute on the current group microphone source.
-    ToggleMicrophoneMute,
     /// Jump to the device identified by Hotkey.device.
     MovePointerTo,
     /// Load the group layout identified by Hotkey.profile. Local binding only.
@@ -914,7 +912,6 @@ impl HotkeyAction {
         HotkeyAction::PauseAll,
         HotkeyAction::OpenWindow,
         HotkeyAction::ToggleGameMode,
-        HotkeyAction::ToggleMicrophoneMute,
         HotkeyAction::MovePointerTo,
         HotkeyAction::SwitchLayout,
         HotkeyAction::LockEscape,
@@ -931,7 +928,6 @@ impl HotkeyAction {
             HotkeyAction::PauseAll => "pause_all",
             HotkeyAction::OpenWindow => "open_window",
             HotkeyAction::ToggleGameMode => "toggle_game_mode",
-            HotkeyAction::ToggleMicrophoneMute => "toggle_microphone_mute",
             HotkeyAction::MovePointerTo => "move_pointer_to",
             HotkeyAction::SwitchLayout => "switch_layout",
             HotkeyAction::LockEscape => "lock_escape",
@@ -1240,8 +1236,6 @@ pub enum PermissionKind {
     LocalNetwork,
     /// Optional macOS system-audio capture permission.
     AudioCapture,
-    /// Optional microphone capture, requested only by an explicit Grant action.
-    Microphone,
     /// Windows 防火墙入站规则（按应用放行 QUIC/发现 UDP 与 Low TCP，包含系统分配的端口）。
     Firewall,
     /// Windows 系统服务：锁屏、管理员授权弹窗也能被远端键鼠操作（可选）。
@@ -1262,7 +1256,6 @@ impl PermissionKind {
             // guide opens this parent pane and instructs the user to select Local
             // Network; the Permissions row shows that navigation explicitly.
             Self::LocalNetwork => Some("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"),
-            Self::Microphone => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"),
             Self::AudioCapture => Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"),
             Self::Firewall | Self::SystemService => None,
         }
@@ -1271,7 +1264,6 @@ impl PermissionKind {
     /// Windows 设置中对应页面的 URI（`start` 打开）。
     pub fn windows_settings_uri(self) -> Option<&'static str> {
         match self {
-            Self::Microphone => Some("ms-settings:privacy-microphone"),
             Self::Firewall => Some("windowsdefender://network"),
             Self::SystemService => Some("ms-settings:appsfeatures"),
             _ => None,
@@ -1379,8 +1371,6 @@ pub enum ApiEvent {
     LaunchAtLogin(LaunchAtLoginStatus),
     Audio(oink_audio::Status),
     GameMode(GameModeStatus),
-    /// Ephemeral feedback on the device where the hotkey was pressed.
-    NoSharedMicrophone,
     /// core
     Overview(Overview),
     Pause(PauseStatus),
@@ -1605,22 +1595,6 @@ pub trait AgentApi: Send + Sync {
             message: "System restart unavailable".into(),
         })
     }
-    fn set_microphone_input(&self, _input: Option<String>) -> ApiResult<()> {
-        Err(ApiError::Unsupported {
-            message: "microphone input selection unavailable".into(),
-        })
-    }
-    fn microphone_plugin_status(&self) -> ApiResult<crate::microphone_plugin::MicrophonePluginStatus> {
-        Ok(crate::microphone_plugin::MicrophonePluginStatus::default())
-    }
-    fn microphone_plugin_action(
-        &self,
-        _action: crate::microphone_plugin::Action,
-    ) -> ApiResult<crate::microphone_plugin::MicrophonePluginStatus> {
-        Err(ApiError::Unsupported {
-            message: "virtual microphone installation unavailable".into(),
-        })
-    }
     /// Enabling with an exit selected starts capture on every source in the group.
     fn set_audio_settings(&self, _settings: PreferencePatch<oink_audio::Settings>) -> ApiResult<()>;
 
@@ -1783,13 +1757,6 @@ pub enum Request {
     AudioStatus,
     RefreshAudioDevices,
     RestartSystem,
-    MicrophonePluginStatus,
-    SetMicrophoneInput {
-        input: Option<String>,
-    },
-    MicrophonePluginAction {
-        action: crate::microphone_plugin::Action,
-    },
     SetAudioSettings {
         settings: PreferencePatch<oink_audio::Settings>,
     },
@@ -1891,7 +1858,6 @@ pub enum Reply {
     UiPreferences(UiPreferences),
 
     Audio(oink_audio::Status),
-    MicrophonePlugin(crate::microphone_plugin::MicrophonePluginStatus),
     GameMode(GameModeStatus),
     Unit,
     Overview(Overview),
@@ -2004,9 +1970,6 @@ pub fn dispatch<A: AgentApi + ?Sized>(api: &A, req: Request) -> ApiResult<Reply>
         R::AudioStatus => api.audio_status().map(Reply::Audio),
         R::RefreshAudioDevices => unit(api.refresh_audio_devices()),
         R::RestartSystem => unit(api.restart_system()),
-        R::SetMicrophoneInput { input } => unit(api.set_microphone_input(input)),
-        R::MicrophonePluginStatus => api.microphone_plugin_status().map(Reply::MicrophonePlugin),
-        R::MicrophonePluginAction { action } => api.microphone_plugin_action(action).map(Reply::MicrophonePlugin),
         R::SetAudioSettings { settings } => unit(api.set_audio_settings(settings)),
         R::Overview => api.overview().map(Reply::Overview),
         R::PauseStatus => api.pause_status().map(Reply::Pause),

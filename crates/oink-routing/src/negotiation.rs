@@ -4,5 +4,4 @@ pub const CAPABILITIES: &[&str] = &[
     "oink.input.relative/1",
     "oink.input.gestures/1",
     "oink.input.contacts/1",
-    "oink.input.edge-trigger/1",
 ];

@@ -15,32 +15,27 @@ pub const FRAME_CAPACITY: usize = v1::limits::DATAGRAM - 4;
 pub enum Kind {
     #[default]
     Speaker,
-    Microphone,
 }
 impl Kind {
     pub fn to_wire(self) -> v1::dto::AudioMediaKind {
         match self {
             Self::Speaker => v1::dto::AudioMediaKind::Speaker,
-            Self::Microphone => v1::dto::AudioMediaKind::Microphone,
         }
     }
 
     pub fn packet_id(self) -> u16 {
         match self {
             Self::Speaker => 0x0604,
-            Self::Microphone => 0x0618,
         }
     }
     pub fn sleep_id(self) -> u16 {
         match self {
             Self::Speaker => 0x0606,
-            Self::Microphone => 0x0619,
         }
     }
     pub fn from_frame(bytes: &[u8]) -> Option<Self> {
         match OpaqueFrame::parse_exact(bytes, FRAME_CAPACITY).ok()?.header.type_id {
             0x0604 | 0x0606 => Some(Self::Speaker),
-            0x0618 | 0x0619 => Some(Self::Microphone),
             _ => None,
         }
     }
@@ -180,7 +175,8 @@ mod tests {
     }
     #[test]
     fn captured_packet_encode_decode_and_payload_read_never_allocate() {
-        for kind in [Kind::Speaker, Kind::Microphone] {
+        {
+            let kind = Kind::Speaker;
             let now = Instant::now();
             let mut packet = Packet {
                 ordinal: u64::MAX,

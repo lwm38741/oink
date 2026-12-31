@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 pub const CAPABILITIES: &[&str] = &[
     "oink.audio/1",
-    "oink.audio.microphone/1",
     "oink.audio.media-health/1",
     "oink.audio.quality/1",
     "oink.audio.state/1",

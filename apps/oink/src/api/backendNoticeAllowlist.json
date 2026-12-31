@@ -52,13 +52,6 @@
     "agent.fail('unavailable')",
     "agent.fail('unavailable')"
   ],
-  "settings/VirtualMicrophone.tsx": [
-    "agent.fail('unavailable')",
-    "agent.fail('unavailable')",
-    "agent.fail('unavailable')",
-    "agent.fail('unavailable')",
-    "agent.fail('permission_denied')"
-  ],
   "settings/model.ts": [
     "agent.fail(failure.problem.code,failure.detail)"
   ],

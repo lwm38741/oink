@@ -232,7 +232,7 @@ fn offer_profile(components: super::Components) -> oink_network::negotiation::Of
         profile.audio = Vec::new();
     }
     if !components.companions {
-        removed.extend(["oink.notify/1", "oink.notify.microphone/1"]);
+        removed.push("oink.notify/1");
     }
     if !components.pairing {
         removed.push("oink.pairing/1");
@@ -257,8 +257,6 @@ fn application_profile() -> oink_network::negotiation::OfferProfile {
                 "oink.pointer.move-hidden/1",
                 "oink.focus.local-click/1",
                 "oink.pointer.lock-escape/1",
-                "oink.pointer.entry-protection/1",
-                "oink.input.edge-trigger/1",
                 "oink.device-resources/1",
                 "oink.device-options/1",
                 "oink.input.mouse-disabled/1",
@@ -268,7 +266,6 @@ fn application_profile() -> oink_network::negotiation::OfferProfile {
                 oink_routing::control::WINDOWS_LOCK_CAPABILITY,
                 "oink.input.scroll-pixels/1",
                 "oink.notify/1",
-                "oink.notify.microphone/1",
             ])
             .map(str::to_owned),
     );

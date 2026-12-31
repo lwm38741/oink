@@ -311,15 +311,20 @@ impl Node {
         {
             return Err(Failure::UnsupportedOption);
         }
+        if matches!(
+            option,
+            dto::LocalOption::MicrophoneShareClaim
+                | dto::LocalOption::MicrophoneControls
+                | dto::LocalOption::MicrophoneReceiveMuted
+                | dto::LocalOption::MicrophoneInput
+        ) {
+            return Err(Failure::UnsupportedOption);
+        }
         let (item, outcome, reason, sequence, persisted) = if matches!(
             option,
             dto::LocalOption::ForwardingEnabled
                 | dto::LocalOption::ForwardingControls
                 | dto::LocalOption::AudioExitClaim
-                | dto::LocalOption::MicrophoneShareClaim
-                | dto::LocalOption::MicrophoneControls
-                | dto::LocalOption::MicrophoneReceiveMuted
-                | dto::LocalOption::MicrophoneInput
         ) {
             let audio = self.inner.audio.get().ok_or(Failure::Offline)?;
             let item = if option == dto::LocalOption::AudioExitClaim {

@@ -245,7 +245,7 @@ it.each(['en','zh-Hans'] as const)('keeps an unresolved exit distinct from no ex
   expect(indicator.tip).toContain(language==='en'?'Waiting for an audio exit':'等待音频出口');
 });
 
-it.each(['mouse','keyboard','microphone','speaker','mute','volume'])('projects %s without pending presentation', resource => {
+it.each(['mouse','keyboard','speaker','mute','volume'])('projects %s without pending presentation', resource => {
   const owner=card();
   const projected=presentCards(view(owner),[{requestId:'pending',device:owner.device,resource,desired:resource==='volume'?80:resource==='mute'?true:'shared'}])[0];
   expect('pending' in projected).toBe(false);
@@ -276,27 +276,6 @@ it.each(['shared','local'] as const)('keeps the frozen guard unlock command when
   const action={kind:'invoke',token:'unlock',command:'set_local_option'} as const;
   c.status!.actions.keyboardEnabled=action;
   expect(resourceAction(c,'keyboard',desired)).toBe(action);
-});
-
-it('projects microphone faults and keeps internal capture/consumer activity out of card text', () => {
-  setLanguage('zh-Hans');
-  const owner = card();
-  owner.status!.microphone = {
-    mode:'source', permissionGranted:true, virtualReady:true, captureActive:false, consumerActive:false, receivingActive:false,
-    sourceDevice:owner.device, sourceName:owner.name, shareAction:unavailable, localAction:unavailable,
-    receiveAction:unavailable, controlsToken:'controls', forwarding:{volumePercent:100,volumeBars:3,muted:false},
-    fault:{code:'backend_failed',unknownCode:null,problem:null},
-  };
-  let projected = presentCards(view(owner),[])[0];
-  expect(projected.microphone).toMatchObject({captureActive:false,consumerActive:false,fault:{code:'backend_failed'}});
-  const status = indicators(projected);
-  expect(status.map(i=>i.glyph)).toEqual(['mouse','keyboard','speaker']);
-  for(const mode of ['source','receiver'] as const){
-    Object.assign(owner.status!.microphone!,{fault:null,mode,captureActive:mode==='source'});
-    projected = presentCards(view(owner),[])[0];
-    expect(projected.microphone).toMatchObject({mode,captureActive:mode==='source'});
-    expect(indicators(projected)).toEqual(status);
-  }
 });
 
 it.each(['preparing','sound_sleep','sleeping','paused'] as const)('speaker %s is an internal state: role badge and forwarding text stay', activity => {

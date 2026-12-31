@@ -26,37 +26,31 @@ async fn measurement_clock_does_not_republish_idle_state_and_source_phase_is_typ
 }
 
 #[test]
-fn speaker_and_microphone_sleep_keep_quality_counters_idle_and_wake_on_media() {
+fn speaker_sleep_keeps_quality_counters_idle_and_wakes_on_media() {
     use crate::streams::audio::{ForwardFrom, MediaReader};
     use oink_audio::media::Kind;
     use oink_foundation::snapshot::Snapshot;
     use oink_network::link::{
         LinkId, QueueSpec,
-        testing::{partitioned_datagram_pair, post_datagram_at},
+        testing::{post_datagram_at, realtime_datagram_pair},
     };
     use oink_protocol::frame::{StreamKind, StreamTag};
 
-    for kind in [Kind::Speaker, Kind::Microphone] {
+    {
+        let kind = Kind::Speaker;
         // Deliberately precede setup: every ingress/render timestamp below is
         // synthetic, so scheduler delays must not change startup jitter waits.
         let now = Instant::now() - Duration::from_secs(1);
         let peer = DeviceId([42; 32]);
-        let (send, [speaker, microphone]) = partitioned_datagram_pair(
+        let (send, receive) = realtime_datagram_pair(
             LinkId(1),
             StreamTag {
                 kind: StreamKind::Audio,
                 ordinal: 1,
             },
             QueueSpec::datagram(StreamKind::Audio),
-            [
-                [Kind::Speaker.packet_id(), Kind::Speaker.sleep_id()],
-                [Kind::Microphone.packet_id(), Kind::Microphone.sleep_id()],
-            ],
+            [0x0604, 0x0606],
         );
-        let receive = match kind {
-            Kind::Speaker => speaker,
-            Kind::Microphone => microphone,
-        };
         let table = Arc::new(Snapshot::new(ForwardTable {
             to: vec![],
             from: vec![ForwardFrom {

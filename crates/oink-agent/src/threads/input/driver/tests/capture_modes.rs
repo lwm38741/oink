@@ -205,7 +205,6 @@ fn handoff_scheduled(immediate: bool, local_mouse: bool, freeze_poll_clock: bool
                 cursor: Some(Point::new(999., 500.)),
             });
             // Windows resolves the edge with a fresh clip on the ordinary owner turn.
-            h.settle_clip_check();
         }
         if h.driver.adapter.router().focus().holder == peer() {
             break;

@@ -117,10 +117,6 @@ pub struct RoutingSettings {
     pub return_pointer_on_display_sleep: bool,
     /// Respond to group user activity by waking displays.
     pub wake_displays_on_input: bool,
-    /// Length on each adjacent edge reserved for an active corner, in physical screen diagonals.
-    pub edge_resistance_corner_fraction: f64,
-    /// Platform damping profile and optional manual edge segments.
-    pub damping: crate::damping::DampingConfig,
     #[serde(skip)]
     pub event_frequency: oink_display::layout::EventFrequency,
 }
@@ -144,7 +140,7 @@ impl Default for RoutingSettings {
             emergency_combo: true,
             forward_gestures: true,
             accept_contacts: true,
-            mac_scroll_feel: true,
+            mac_scroll_feel: !cfg!(windows),
             touchpad_injection: true,
             native_multifinger: true,
             forward_injected_input: true,
@@ -153,8 +149,6 @@ impl Default for RoutingSettings {
             game_mode_preference: crate::GameMode::Auto,
             return_pointer_on_display_sleep: true,
             wake_displays_on_input: true,
-            edge_resistance_corner_fraction: 0.005,
-            damping: Default::default(),
             event_frequency: oink_display::layout::EventFrequency::default(),
         }
     }
@@ -191,12 +185,6 @@ impl RouterConfig {
             settings: RoutingSettings::default(),
             capture_reports_key_repeat: true,
         }
-    }
-}
-
-impl RoutingSettings {
-    pub(crate) fn edge_damping_profile(&self) -> crate::damping::DampingProfile {
-        self.damping.platform_profile
     }
 }
 

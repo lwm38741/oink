@@ -1,4 +1,4 @@
-//! Fixed-copy, partitioned M1 receive lanes. Network dispatch is the producer;
+//! Single fixed-copy M1 receive lane. Network dispatch is the producer;
 //! audio callback/control handover is the consumer. Neither endpoint waits.
 use super::{DatagramError, QueueSpec};
 use std::{
@@ -120,24 +120,23 @@ impl Lane {
         result
     }
 }
-pub(super) struct Partitions {
-    types: [[u16; 2]; 2],
-    lanes: [Lane; 2],
+pub(super) struct Realtime {
+    types: [u16; 2],
+    lane: Lane,
     epoch: Instant,
-    byte_limits: [usize; 2],
+    byte_limit: usize,
 }
-impl Partitions {
-    pub(super) fn new(spec: QueueSpec, types: [[u16; 2]; 2]) -> Self {
+impl Realtime {
+    pub(super) fn new(spec: QueueSpec, types: [u16; 2]) -> Self {
         let epoch = Instant::now();
-        // Partition the existing total, rather than letting a dormant consumer
-        // monopolize shared admission. No extra ingress or overflow reservoir.
+        // Keep the original speaker budget without reserving an idle second lane.
         let count = spec.messages as usize;
         let bytes = spec.bytes as usize;
         Self {
             types,
-            lanes: [Lane::new(count.div_ceil(2), epoch), Lane::new(count / 2, epoch)],
+            lane: Lane::new(count.div_ceil(2), epoch),
             epoch,
-            byte_limits: [bytes.div_ceil(2), bytes / 2],
+            byte_limit: bytes.div_ceil(2),
         }
     }
     pub(super) fn post(&self, bytes: &[u8], at: Instant) -> bool {
@@ -145,32 +144,28 @@ impl Partitions {
         else {
             return false;
         };
-        let Some(lane) = self
-            .types
-            .iter()
-            .position(|types| types.contains(&frame.header.type_id))
-        else {
+        if !self.types.contains(&frame.header.type_id) {
             return false;
-        };
-        if self.lanes[lane].push(bytes, at, self.epoch, self.byte_limits[lane]) {
+        }
+        if self.lane.push(bytes, at, self.epoch, self.byte_limit) {
             return true;
         }
-        self.lanes[lane].dropped.fetch_add(1, Ordering::Relaxed);
+        self.lane.dropped.fetch_add(1, Ordering::Relaxed);
         false
     }
-    pub(super) fn take(&self, lane: usize, bytes: &mut [u8]) -> Result<Option<(usize, Instant)>, DatagramError> {
-        self.lanes[lane].pop(bytes)
+    pub(super) fn take(&self, bytes: &mut [u8]) -> Result<Option<(usize, Instant)>, DatagramError> {
+        self.lane.pop(bytes)
     }
-    pub(super) fn dropped(&self, lane: usize) -> u64 {
-        self.lanes[lane].dropped.load(Ordering::Relaxed)
+    pub(super) fn dropped(&self) -> u64 {
+        self.lane.dropped.load(Ordering::Relaxed)
     }
     pub(super) fn len(&self) -> usize {
-        self.lanes.iter().map(Lane::len).sum()
+        self.lane.len()
     }
     pub(super) fn oldest(&self) -> Option<Instant> {
-        self.lanes
+        self.lane
+            .slots
             .iter()
-            .flat_map(|lane| lane.slots.iter())
             .map(|s| s.stamp.load(Ordering::Acquire))
             .filter(|s| *s != 0)
             .min()

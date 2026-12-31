@@ -278,9 +278,8 @@ impl Router {
     }
     pub(super) fn lock_escape_changed(&mut self) {
         // Every mouse on the focus device uses the same escape gate. A keyboard
-        // transition invalidates readback and damping from any motion source.
+        // transition invalidates readback from any motion source.
         self.game.escape_cursor = None;
-        self.resistance = None;
     }
     pub(super) fn pointer_lock_escape_held(&self) -> bool {
         self.local_lock_escape_held()
@@ -316,10 +315,7 @@ impl Router {
         let locked = state.locked;
         tracing::info!(locked, holder = ?state.holder, revision = state.revision, "group focus lock changed");
         self.focus_lock = Some(state);
-        self.resistance = None;
-        if locked {
-            self.gap_cancel();
-        }
+
         self.diagnostic(
             if locked {
                 DecisionKind::Lock
@@ -677,7 +673,7 @@ mod tests {
         }]
     }
     #[test]
-    fn default_alt_escape_crosses_from_a_remote_locked_owner() {
+    fn default_alt_escape_stays_on_a_remote_locked_owner() {
         for source_os in [Os::MacOS, Os::Windows] {
             let (mut source, mut owner) = pair();
             source.cfg.os = source_os;
@@ -727,8 +723,8 @@ mod tests {
                 deliver(&mut source, &mut owner);
                 deliver(&mut owner, &mut source);
             }
-            assert_eq!(source.focus().holder, A);
-            assert_eq!(owner.focus().holder, A);
+            assert_eq!(source.focus().holder, B);
+            assert_eq!(owner.focus().holder, B);
             assert!(owner.owner_pointer_locked, "escaping retains the owner's policy");
             physical(
                 &mut source,
@@ -744,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_option_allows_windows_local_mouse_to_leave_downward() {
+    fn remote_option_cannot_move_windows_mouse_to_another_device() {
         for key in [KeyCode::LEFT_ALT, KeyCode::RIGHT_ALT] {
             let (mut source, mut owner) = pair();
             source.cfg.os = Os::MacOS;
@@ -801,8 +797,8 @@ mod tests {
                 deliver(&mut source, &mut owner);
                 deliver(&mut owner, &mut source);
             }
-            assert_eq!(source.focus().holder, A);
-            assert_eq!(owner.focus().holder, A);
+            assert_eq!(source.focus().holder, B);
+            assert_eq!(owner.focus().holder, B);
             assert!(owner.owner_pointer_locked, "escaping retains the owner's policy");
             physical(
                 &mut source,
@@ -1028,7 +1024,7 @@ mod tests {
         assert!(b.lock_escape_sources.is_empty());
     }
     #[test]
-    fn escape_crossing_preserves_owner_lock_and_balances_target_modifiers() {
+    fn explicit_escape_shortcut_preserves_owner_lock_and_balances_target_modifiers() {
         let (mut a, mut b) = pair();
         a.cfg.os = Os::Windows;
         b.cfg.os = Os::Windows;
@@ -1070,6 +1066,8 @@ mod tests {
             },
         );
         physical(&mut a, InputEvent::PointerDelta { dx: 500., dy: 0. });
+        assert_eq!(a.focus().holder, A);
+        a.move_pointer_to(B).unwrap();
         assert!(
             a.out.iter().any(|out| matches!(
                 out,
@@ -1460,40 +1458,27 @@ mod tests {
         }
     }
     #[test]
-    fn pointer_shortcut_hidden_screen_can_depart_for_local_and_remote_motion() {
+    fn hidden_screen_focus_changes_only_by_shortcut() {
         for per_screen in [false, true] {
             let mut group = hidden_group(per_screen);
-            let third = group[2].me();
-            // Hidden B is absent from the layout: A's edge reaches C directly,
-            // and C's opposite edge returns to A, both as if B did not exist.
             group[0].local_motion(2000., 0., Some(Point::new(2000., 350.)), 2);
             pump_hidden_group(&mut group);
-            assert!(group.iter().all(|r| r.focus().holder == third));
-            group[0].local_motion(-10000., 0., None, 2);
-            pump_hidden_group(&mut group);
-            assert!(group.iter().all(|r| r.focus().holder == A));
+            assert_eq!(group[0].focus().holder, A);
             group[0].move_pointer_to(B).unwrap();
             pump_hidden_group(&mut group);
-            // Remote deltas and B's physical mouse may both leave a hidden source.
             group[0].local_motion(10000., 0., None, 3);
-            pump_hidden_group(&mut group);
-            assert!(group.iter().all(|r| r.focus().holder == third));
-            group[0].move_pointer_to(B).unwrap();
             pump_hidden_group(&mut group);
             group[1].local_motion(-10000., 0., Some(Point::new(-100., 350.)), 4);
             pump_hidden_group(&mut group);
-            assert!(group.iter().all(|r| r.focus().holder == A));
+            assert!(group.iter().all(|r| r.focus().holder == B));
             group[0].move_pointer_to(A).unwrap();
             pump_hidden_group(&mut group);
             assert!(group.iter().all(|r| r.focus().holder == A));
         }
     }
-    /// oinkvm/oink#10: A and B share the middle monitor through different
-    /// inputs and keep both screens in their native extended desktops. The
-    /// visible screen next to a hidden native sibling must route its inner
-    /// edge to the other computer, and the cursor must never enter the hidden copy.
+
     #[test]
-    fn shared_monitor_with_hidden_native_copy_crosses_both_ways() {
+    fn native_copy_remains_accessible_even_if_hidden_in_old_layout() {
         use oink_display::layout::{Layout, OwnerLayoutPreferences, ScreenPreference};
         let native = |key: &str, x: f64, primary: bool| oink_foundation::display::DisplayInfo {
             key: key.into(),
@@ -1516,7 +1501,7 @@ mod tests {
         assert!(saved.place_device(B, Point::new(origin.x + 1000. * k, origin.y), k, true));
         for os in [Os::Windows, Os::MacOS] {
             for hide_b1 in [true, false] {
-                let (hidden_dev, hidden, outer, middle_dev, middle, toward) = if hide_b1 {
+                let (hidden_dev, hidden, outer, _middle_dev, _middle, toward) = if hide_b1 {
                     (B, "b1", "b2", A, "a2", -1.)
                 } else {
                     (A, "a2", "a1", B, "b1", 1.)
@@ -1537,7 +1522,7 @@ mod tests {
                     &[(hidden_dev, owner)].into(),
                 ));
                 let mut group = group_with_layout(&[(A, a.clone()), (B, b.clone())], layout, os);
-                let (h, m) = if hidden_dev == A { (0, 1) } else { (1, 0) };
+                let (h, _m) = if hidden_dev == A { (0, 1) } else { (1, 0) };
                 if hidden_dev == B {
                     group[0].move_pointer_to(B).unwrap();
                 } else {
@@ -1546,35 +1531,11 @@ mod tests {
                 pump_hidden_group(&mut group);
                 assert!(group.iter().all(|r| r.focus().holder == hidden_dev), "{os:?} {hide_b1}");
                 assert_eq!(group[h].pointer.as_ref().unwrap().screen.display, outer);
-                // Push from the visible outer screen toward the hidden native sibling.
-                let mut t = 10;
-                while group[h].focus().holder == hidden_dev && t < 40 {
-                    let at = group[h].pointer.as_ref().unwrap().local;
-                    let native_next = Point::new(at.x + toward * 300., at.y);
-                    group[h].local_motion(toward * 300., 0., Some(native_next), t * 20_000);
-                    assert_ne!(
-                        group[h].pointer.as_ref().unwrap().screen.display,
-                        hidden,
-                        "{os:?} {hide_b1}: cursor entered the hidden native copy"
-                    );
-                    pump_hidden_group(&mut group);
-                    t += 1;
-                }
-                assert!(group.iter().all(|r| r.focus().holder == middle_dev), "{os:?} {hide_b1}");
-                assert_eq!(group[m].pointer.as_ref().unwrap().screen.display, middle);
-                // And back: the middle screen's outer native edge routes to the outer screen.
-                let edge = if hide_b1 {
-                    Point::new(1999., 300.)
-                } else {
-                    Point::new(0., 300.)
-                };
-                while group[m].focus().holder == middle_dev && t < 80 {
-                    group[m].local_motion(-toward * 50., 0., Some(edge), t * 20_000);
-                    pump_hidden_group(&mut group);
-                    t += 1;
-                }
-                assert!(group.iter().all(|r| r.focus().holder == hidden_dev), "{os:?} {hide_b1}");
-                assert_eq!(group[h].pointer.as_ref().unwrap().screen.display, outer);
+                let next = if hide_b1 { 950. } else { 1050. };
+                group[h].local_motion(toward * 300., 0., Some(Point::new(next, 300.)), 10);
+                pump_hidden_group(&mut group);
+                assert_eq!(group[h].pointer.as_ref().unwrap().screen.display, hidden);
+                assert!(group.iter().all(|r| r.focus().holder == hidden_dev));
             }
         }
     }

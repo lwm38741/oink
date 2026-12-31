@@ -41,7 +41,6 @@ pub struct CardInputs {
     pub focus: FocusObservation,
     /// None with baseline=false is unknown; None with baseline=true means no claim.
     pub exit_baseline: bool,
-    pub microphone_resolution: oink_audio::claims::Resolution,
     /// The local owner has retained every current member's audio claim baseline.
     /// Historical resolution may still be unknown until an explicit selection.
     pub local_exit_selection_ready: bool,
@@ -56,7 +55,6 @@ impl CardInputs {
             && self.screen_shared == other.screen_shared
             && self.focus == other.focus
             && self.exit_baseline == other.exit_baseline
-            && self.microphone_resolution == other.microphone_resolution
             && self.local_exit_selection_ready == other.local_exit_selection_ready
             && self.selected_exit == other.selected_exit
             && self.exit_claim == other.exit_claim
@@ -732,7 +730,6 @@ impl<'a> OwnerContext<'a> {
                 disabled: keyboard_disabled,
             },
             speaker: self.speaker(input, names, paused),
-            microphone: self.microphone(input, names),
             game: GameCard {
                 preference,
                 active: game.as_ref().and_then(|g| g.active().ok()),
@@ -743,92 +740,6 @@ impl<'a> OwnerContext<'a> {
                     off: self.action(CardOptionEdit::GameModePreference(GamePreference::Off)),
                 },
             },
-        }
-    }
-    fn microphone(&self, input: &CardInputs, names: &BTreeMap<DeviceKey, String>) -> MicrophoneCard {
-        use oink_protocol::v1::schema::WireValue;
-        let observed = self.resources().and_then(|r| r.microphone().ok().flatten());
-        let supported = self.supports("oink.audio.microphone/1");
-        let permission_granted = observed.as_ref().is_some_and(|o| {
-            matches!(
-                o.permission(),
-                Ok(dto::MicrophonePermission::Granted | dto::MicrophonePermission::SystemControlled)
-            )
-        });
-        let virtual_ready = observed.as_ref().is_some_and(|o| o.virtual_ready() == Ok(true));
-        let source_device = input.microphone_resolution.owner().map(DeviceKey::from);
-        let source = source_device == Some(self.member.device);
-        let receive_muted = self
-            .boolean(dto::LocalOption::MicrophoneReceiveMuted.number())
-            .unwrap_or(true);
-        let action = |edit: CardOptionEdit| {
-            if !supported {
-                return CardAction::unavailable(CardActionUnavailable::Unsupported);
-            }
-            self.version(edit.number())
-                .map(|version| self.tokens.action(version, edit))
-                .unwrap_or_else(|| CardAction::unavailable(CardActionUnavailable::StateUnknown))
-        };
-        let share_action = if permission_granted {
-            action(CardOptionEdit::MicrophoneShareClaim(true))
-        } else {
-            CardAction::unavailable(CardActionUnavailable::RemoteFault)
-        };
-        // Releasing a source must remain possible after capture permission is revoked.
-        let local_action = if source {
-            action(CardOptionEdit::MicrophoneShareClaim(false))
-        } else {
-            action(CardOptionEdit::MicrophoneReceiveMuted(true))
-        };
-        let controls = self
-            .value(dto::LocalOption::MicrophoneControls.number())
-            .and_then(|v| dto::ForwardingControlsValue::read(&v).ok());
-        MicrophoneCard {
-            fault: observed
-                .as_ref()
-                .and_then(|o| o.fault().ok().flatten())
-                .and_then(|f| ResourceFault::try_from(&f).ok()),
-            receiving_active: observed
-                .as_ref()
-                .is_some_and(|o| o.receiving_from().ok().flatten().is_some()),
-            mode: if !supported {
-                MicrophoneMode::Unavailable
-            } else if source {
-                MicrophoneMode::Source
-            } else if !virtual_ready {
-                MicrophoneMode::Unavailable
-            } else if receive_muted {
-                MicrophoneMode::Muted
-            } else if !input.microphone_resolution.available() {
-                MicrophoneMode::Idle
-            } else {
-                MicrophoneMode::Receiver
-            },
-            permission_granted,
-            virtual_ready,
-            source_device,
-            source_name: source_device.and_then(|d| names.get(&d).cloned()),
-            capture_active: observed.as_ref().is_some_and(|o| o.capture_active() == Ok(true)),
-            consumer_active: observed.as_ref().is_some_and(|o| o.consumer_active() == Ok(true)),
-            share_action,
-            local_action,
-            receive_action: if !source && virtual_ready {
-                action(CardOptionEdit::MicrophoneReceiveMuted(false))
-            } else {
-                CardAction::unavailable(CardActionUnavailable::StateUnknown)
-            },
-            controls_token: if source && permission_granted {
-                self.version(dto::LocalOption::MicrophoneControls.number())
-                    .map(|owner| {
-                        self.tokens.issue(&TokenBinding {
-                            owner,
-                            operation: TokenOperation::MicrophoneControls,
-                        })
-                    })
-            } else {
-                None
-            },
-            forwarding: controls.and_then(|c| ForwardingCard::new(c.volume_percent().ok()?, c.muted().ok()?)),
         }
     }
     fn speaker(&self, input: &CardInputs, names: &BTreeMap<DeviceKey, String>, paused: bool) -> SpeakerCard {
@@ -1010,7 +921,6 @@ mod tests {
             screen_shared: vec![],
             focus: FocusObservation::default(),
             exit_baseline: false,
-            microphone_resolution: Default::default(),
             local_exit_selection_ready: true,
             selected_exit: None,
             exit_claim: None,
@@ -1157,134 +1067,6 @@ mod tests {
         assert_eq!(projector.projections, 3, "unknown state must not take the shortcut");
     }
 
-    #[test]
-    fn microphone_fault_and_activity_survive_card_projection() {
-        let mut member = row(2, "microphone-owner", true);
-        member.capabilities.push("oink.audio.microphone/1".into());
-        let mut raw = facts(&member, 0).raw().clone();
-        let RawValue::Map(resources) = raw.get_mut(&16).unwrap() else {
-            unreachable!()
-        };
-        resources.insert(
-            8,
-            map([
-                (1, dto::MicrophonePermission::Granted.write()),
-                (2, true.write()),
-                (3, RawValue::Array(vec![])),
-                (5, true.write()),
-                (6, false.write()),
-                (8, map([(1, dto::ResourceFaultCode::BackendFailed.write())])),
-            ]),
-        );
-        member.facts = Some(Arc::new(dto::DeviceFacts::from_raw(raw).unwrap()));
-        let view = Projector::new().unwrap().update(&inputs(vec![member]), 1).unwrap();
-        let card = &view.cards[0].status.as_ref().unwrap().microphone;
-        assert!(!card.capture_active && card.consumer_active);
-        let json = serde_json::to_value(card).unwrap();
-        assert_eq!(json["fault"]["code"], "backend_failed");
-    }
-
-    #[test]
-    fn microphone_modes_have_explicit_actions_without_capture_permission() {
-        for muted in [false, true] {
-            for permission in [dto::MicrophonePermission::Granted, dto::MicrophonePermission::Denied] {
-                let mut member = row(2, "microphone-owner", true);
-                member.capabilities.push("oink.audio.microphone/1".into());
-                let mut raw = facts(&member, 0).raw().clone();
-                // Use durable-owner preferences, not hand-written option numbers:
-                // the old fixture repeated the projector's obsolete 30/31/32 ids.
-                let owner = crate::config::owner::OwnerStore::new([
-                    (dto::LocalOption::MicrophoneShareClaim, RawValue::Null),
-                    (dto::LocalOption::MicrophoneReceiveMuted, muted.write()),
-                    (
-                        dto::LocalOption::MicrophoneControls,
-                        map([(1, 80u16.write()), (2, false.write())]),
-                    ),
-                ])
-                .unwrap();
-                raw.insert(
-                    18,
-                    RawValue::Array(owner.preferences().iter().map(WireValue::write).collect()),
-                );
-                let RawValue::Map(resources) = raw.get_mut(&16).unwrap() else {
-                    unreachable!()
-                };
-                resources.insert(
-                    8,
-                    map([
-                        (1, permission.write()),
-                        (2, true.write()),
-                        (3, RawValue::Array(vec![])),
-                        (5, false.write()),
-                        (6, false.write()),
-                    ]),
-                );
-                member.facts = Some(Arc::new(dto::DeviceFacts::from_raw(raw).unwrap()));
-                let mut projector = Projector::new().unwrap();
-                let view = projector.update(&inputs(vec![member.clone()]), 1).unwrap();
-                let microphone = &view.cards[0].status.as_ref().unwrap().microphone;
-                assert_eq!(
-                    microphone.mode,
-                    if muted {
-                        MicrophoneMode::Muted
-                    } else {
-                        MicrophoneMode::Idle
-                    }
-                );
-                assert_eq!(
-                    matches!(microphone.share_action, CardAction::Invoke { .. }),
-                    permission == dto::MicrophonePermission::Granted
-                );
-                assert_eq!(microphone.forwarding.as_ref().unwrap().volume_percent, 80);
-                let CardAction::Invoke { token, .. } = &microphone.receive_action else {
-                    panic!("receiver mute is a preference even without an active source")
-                };
-                assert!(matches!(
-                    projector.tokens().read(token).unwrap().operation,
-                    TokenOperation::Option { edit: CardOptionEdit::MicrophoneReceiveMuted(value) } if !value
-                ));
-                let CardAction::Invoke { token, .. } = &microphone.local_action else {
-                    panic!("Local must remain available without capture permission")
-                };
-                assert!(matches!(
-                    projector.tokens().read(token).unwrap().operation,
-                    TokenOperation::Option {
-                        edit: CardOptionEdit::MicrophoneReceiveMuted(true)
-                    }
-                ));
-                let mut source_input = inputs(vec![member.clone()]);
-                source_input.microphone_resolution = oink_audio::claims::Resolution::Exit {
-                    stamp: oink_audio::claims::Stamp {
-                        owner: member.device.0,
-                        counter: 1,
-                    },
-                    available: true,
-                };
-                let source_view = projector.update(&source_input, 2).unwrap();
-                let source = &source_view.cards[0].status.as_ref().unwrap().microphone;
-                assert_eq!(source.mode, MicrophoneMode::Source);
-                assert_eq!(
-                    source.controls_token.is_some(),
-                    permission == dto::MicrophonePermission::Granted
-                );
-                if let Some(token) = &source.controls_token {
-                    assert!(matches!(
-                        projector.tokens().read(token).unwrap().operation,
-                        TokenOperation::MicrophoneControls
-                    ));
-                }
-                let CardAction::Invoke { token, .. } = &source.local_action else {
-                    panic!("source release stays callable")
-                };
-                assert!(matches!(
-                    projector.tokens().read(token).unwrap().operation,
-                    TokenOperation::Option {
-                        edit: CardOptionEdit::MicrophoneShareClaim(false)
-                    }
-                ));
-            }
-        }
-    }
     #[test]
     fn local_output_projects_self_and_peer_only_with_current_capable_facts() {
         for id in [1, 2] {

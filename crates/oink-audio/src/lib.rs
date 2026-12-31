@@ -1,6 +1,8 @@
 //! System-output capture, playback and claim-bound exit volume controls.
 //! Capture never changes endpoint volume or default devices; source mute uses a
 //! durable restoration journal. Explicit exit controls target one exact output.
+#[cfg(windows)]
+mod apartment;
 mod capture_permission;
 pub mod claims;
 #[cfg(any(target_os = "macos", test))]
@@ -8,7 +10,8 @@ mod endpoint_mute;
 pub mod media;
 #[cfg(any(target_os = "macos", windows, test))]
 mod media_pause;
-pub mod microphone;
+#[cfg(windows)]
+pub use apartment::WorkerApartment;
 pub mod model;
 pub mod negotiation;
 pub mod session;
@@ -178,13 +181,6 @@ pub struct Status {
     pub settings: Settings,
     #[serde(default)]
     pub resolution: claims::Resolution,
-    #[serde(default)]
-    pub microphone_resolution: claims::Resolution,
-    /// Local input selector metadata, from notification-invalidated discovery.
-    #[serde(default)]
-    pub microphone_inputs: Vec<microphone::InputDevice>,
-    #[serde(default)]
-    pub microphone_input: Option<String>,
     pub devices: Vec<DeviceOutputs>,
     #[serde(default)]
     pub device_states: Vec<DeviceState>,
@@ -225,9 +221,6 @@ impl Default for Status {
             audio_activity: Default::default(),
             settings: Default::default(),
             resolution: Default::default(),
-            microphone_resolution: Default::default(),
-            microphone_inputs: Default::default(),
-            microphone_input: None,
             devices: Default::default(),
             device_states: Default::default(),
             capture_permission: Default::default(),

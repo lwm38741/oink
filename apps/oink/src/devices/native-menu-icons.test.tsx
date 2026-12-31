@@ -58,7 +58,7 @@ async function open(device: Device) {
   setLanguage('en');
   render(<OinkProvider defaultMotion="reduced"><SideContextMenu devices={[device]} requests={[]} nearby={[]}
     onShare={noop} onGameMode={noop} onPause={noop} onLeave={noop} onEditAddress={noop}
-    onShowWindow={noop} onQuit={noop} onSpeaker={noop} onScreensHidden={noop}
+    onShowWindow={noop} onQuit={noop} onSpeaker={noop}
     onAccept={noop} onReject={noop} onPair={noop}>
     <button data-ctx="tray:self">Target</button>
   </SideContextMenu></OinkProvider>);
@@ -68,13 +68,13 @@ async function open(device: Device) {
 it('keeps native menu SVGs identical to the current in-app menu, including stateful icons', async () => {
   await open(deviceFixture);
   for (const [name, label] of [
-    ['lock', 'Lock pointer'], ['hide-screens', 'Hide all screens'], ['keyboard', 'Input devices'],
+    ['lock', 'Lock pointer'], ['keyboard', 'Input devices'],
     ['game', 'Game mode'], ['audio', 'Set as audio output'], ['pause', 'Pause sharing'],
     ['show', 'Show window'], ['quit', 'Quit KVM Lite'],
   ]) snapshot(name, screen.getByRole('menuitem', { name: label }).querySelector('svg')!);
   cleanup();
   await open({ ...deviceFixture, cursor: 'locked', paused: true, screenSharing: false });
-  for (const [name, label] of [['unlock', 'Unlock pointer'], ['resume', 'Resume sharing'], ['show-screens', 'Show all screens']]) {
+  for (const [name, label] of [['unlock', 'Unlock pointer'], ['resume', 'Resume sharing']]) {
     snapshot(name, screen.getByRole('menuitem', { name: label }).querySelector('svg')!);
   }
   cleanup();

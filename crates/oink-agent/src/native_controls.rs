@@ -28,11 +28,10 @@ fn label(language: UiLanguage, id: &str) -> &'static str {
         "keyboard" => ["Keyboard", "键盘", "キーボード", "키보드"],
         "mouse" => ["Mouse", "鼠标", "マウス", "마우스"],
         "game" => ["Game mode", "游戏模式", "ゲームモード", "게임 모드"],
-        "microphone" => ["Microphone", "麦克风", "マイク", "마이크"],
         "audio" => ["Audio", "音频", "オーディオ", "오디오"],
         "keyboard-disabled" | "mouse-disabled" => ["Disabled", "禁用", "無効", "비활성화"],
-        "keyboard-local" | "mouse-local" | "audio-local" | "microphone-local" => ["Local", "本地", "ローカル", "로컬"],
-        "keyboard-shared" | "mouse-shared" | "microphone-shared" => ["Shared", "共享", "共有", "공유"],
+        "keyboard-local" | "mouse-local" | "audio-local" => ["Local", "本地", "ローカル", "로컬"],
+        "keyboard-shared" | "mouse-shared" => ["Shared", "共享", "共有", "공유"],
         "game-auto" => ["Automatic", "自动", "自動", "자동"],
         "game-on" => ["On", "开启", "オン", "켜기"],
         "game-off" => ["Off", "关闭", "オフ", "끄기"],
@@ -191,23 +190,6 @@ pub fn model(view: &DeviceCardsView, language: UiLanguage) -> Model {
                 ],
             ),
             group("audio", audio),
-            group(
-                "microphone",
-                vec![
-                    entry(
-                        "microphone-local",
-                        Some(status.is_some_and(|s| {
-                            s.microphone.permission_granted && s.microphone.mode != MicrophoneMode::Source
-                        })),
-                        invokable(status.map(|s| &s.microphone.local_action)),
-                    ),
-                    entry(
-                        "microphone-shared",
-                        Some(status.is_some_and(|s| s.microphone.mode == MicrophoneMode::Source)),
-                        invokable(status.map(|s| &s.microphone.share_action)),
-                    ),
-                ],
-            ),
         ],
         tasks: vec![
             entry(
@@ -267,8 +249,6 @@ pub fn launch_command(args: impl IntoIterator<Item = String>) -> Option<String> 
             | "audio-local"
             | "audio-forward"
             | "audio-exit"
-            | "microphone-local"
-            | "microphone-shared"
             | "lock"
             | "unlock"
             | "show"
@@ -346,8 +326,6 @@ pub fn dispatch(api: &dyn crate::api::AgentApi, id: &str) -> crate::api::ApiResu
         "game-auto" => status.map(|s| &s.game.actions.auto),
         "game-on" => status.map(|s| &s.game.actions.on),
         "game-off" => status.map(|s| &s.game.actions.off),
-        "microphone-local" => status.map(|s| &s.microphone.local_action),
-        "microphone-shared" => status.map(|s| &s.microphone.share_action),
         "audio-exit" => status.map(|s| &s.speaker.make_exit_action),
         "audio-forward" => status.map(|s| &s.actions.forwarding_enabled),
         "audio-local" => status.map(|s| {
@@ -429,7 +407,6 @@ mod tests {
             screen_shared: vec![],
             focus: FocusObservation::default(),
             exit_baseline: false,
-            microphone_resolution: Default::default(),
             local_exit_selection_ready: false,
             selected_exit: None,
             exit_claim: None,
@@ -450,7 +427,7 @@ mod tests {
         let model = model(&cards(), UiLanguage::English);
         assert_eq!(
             model.groups.iter().map(|g| g.id).collect::<Vec<_>>(),
-            ["keyboard", "mouse", "game", "audio", "microphone"]
+            ["keyboard", "mouse", "game", "audio"]
         );
         for id in [
             "keyboard-disabled",

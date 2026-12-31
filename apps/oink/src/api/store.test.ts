@@ -1,5 +1,3 @@
-import { toast } from 'oink-ui';
-import { setLanguage, tr } from '../i18n';
 import { describe, expect, it, vi } from 'vitest';
 import { shell } from './client';
 import { acceptSnapshot, createAgentStore } from './store';
@@ -110,15 +108,6 @@ describe('native window activation ownership', () => {
   });
 });
 
-it.each(['zh-Hans','en','ja','ko'] as const)('toasts a local no-source hotkey event in %s',language=>{
- setLanguage(language);
- const info=vi.spyOn(toast,'info');
- const store=createAgentStore();
- store.receive({type:'no_shared_microphone'});
- expect(info).toHaveBeenCalledWith({title:tr('当前没有设备共享麦克风')});
- expect(notices()).toEqual([]);
- info.mockRestore();setLanguage('en');
-});
 
 it('silences unowned unsupported-volume receipts and direct failures without clearing unrelated notices',()=>{
   const store=createAgentStore();

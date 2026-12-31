@@ -288,18 +288,9 @@ impl OwnerStore {
     pub fn claims(&self, group: GroupId) -> GroupClaims {
         self.claims_for(group, LocalOption::AudioExitClaim)
     }
-    pub fn microphone_claims(&self, group: GroupId) -> GroupClaims {
-        self.claims_for(group, LocalOption::MicrophoneShareClaim)
-    }
     fn claims_for(&self, group: GroupId, option: LocalOption) -> GroupClaims {
+        debug_assert_eq!(option, LocalOption::AudioExitClaim);
         self.group_raw(group)
-            .and_then(|raw| {
-                if option == LocalOption::MicrophoneShareClaim {
-                    raw.get(&5).and_then(|v| v.as_map().ok())
-                } else {
-                    Some(raw)
-                }
-            })
             .map(|raw| parse_claims(raw).expect("validated group"))
             .unwrap_or_default()
     }
@@ -318,7 +309,7 @@ impl OwnerStore {
         }
         let mut candidate = self.clone();
         candidate.raw.insert(4, RawValue::Bytes(group.0.to_vec()));
-        for option in [LocalOption::AudioExitClaim, LocalOption::MicrophoneShareClaim] {
+        for option in [LocalOption::AudioExitClaim] {
             let Some(item) = candidate.item(option) else { continue };
             let revision = item.revision()?.checked_add(1).ok_or(StoreError::LimitExceeded)?;
             let mut claims = candidate.claims_for(group, option);
@@ -356,7 +347,7 @@ impl OwnerStore {
         }
         let mut candidate = self.clone();
         candidate.switch_group(group, owner)?;
-        for option in [LocalOption::AudioExitClaim, LocalOption::MicrophoneShareClaim] {
+        for option in [LocalOption::AudioExitClaim] {
             let Some(item) = self.item(option) else { continue };
             let claim = Option::<dto::AudioExitClaim>::read(&item.value()?)?;
             if !claim.is_some_and(|c| c.claimed() == Ok(true)) {
@@ -396,31 +387,6 @@ impl OwnerStore {
     pub fn commit_claims(&mut self, group: GroupId, owner: DeviceId, claims: GroupClaims) -> Result<(), StoreError> {
         self.commit_claims_for(group, owner, claims, LocalOption::AudioExitClaim)
     }
-    pub fn commit_microphone_claims(
-        &mut self,
-        group: GroupId,
-        owner: DeviceId,
-        claims: GroupClaims,
-    ) -> Result<(), StoreError> {
-        self.commit_claims_for(group, owner, claims, LocalOption::MicrophoneShareClaim)
-    }
-    /// Release and receiver unmute share one retained-store transaction.
-    pub fn release_microphone_claim(
-        &mut self,
-        group: GroupId,
-        owner: DeviceId,
-        claims: GroupClaims,
-    ) -> Result<(), StoreError> {
-        let mut candidate = self.clone();
-        candidate.commit_microphone_claims(group, owner, claims)?;
-        let option = LocalOption::MicrophoneReceiveMuted;
-        let revision = candidate.revision(option).ok_or(StoreError::Invalid)?;
-        candidate
-            .edit(option, revision, false.write())
-            .map_err(|_| StoreError::Invalid)?;
-        *self = candidate;
-        Ok(())
-    }
     fn commit_claims_for(
         &mut self,
         group: GroupId,
@@ -444,16 +410,7 @@ impl OwnerStore {
         {
             return Err(StoreError::Invalid);
         }
-        let mut outer = self.group_raw(group).cloned().unwrap_or_default();
-        let mut map = if option == LocalOption::MicrophoneShareClaim {
-            outer
-                .get(&5)
-                .map(|v| v.as_map().cloned())
-                .transpose()?
-                .unwrap_or_default()
-        } else {
-            outer.clone()
-        };
+        let mut map = self.group_raw(group).cloned().unwrap_or_default();
         let prior = map.get(&3).map(array).transpose()?.unwrap_or_default();
         let mut records = Vec::new();
         for record in &claims.records {
@@ -478,14 +435,6 @@ impl OwnerStore {
         map.insert(3, RawValue::Array(records));
         map.insert(4, claims.watermark.write());
         parse_claims(&map)?;
-        if option == LocalOption::MicrophoneShareClaim {
-            outer.entry(1).or_insert_with(|| RawValue::Bytes(group.0.to_vec()));
-            outer.entry(2).or_insert_with(|| 0u64.write());
-            outer.entry(3).or_insert_with(|| RawValue::Array(Vec::new()));
-            outer.entry(4).or_insert(RawValue::Null);
-            outer.insert(5, RawValue::Map(map));
-            map = outer;
-        }
         let mut candidate = self.clone();
         let RawValue::Array(groups) = candidate.raw.get_mut(&3).expect("groups") else {
             unreachable!()
@@ -1236,44 +1185,13 @@ mod tests {
         assert_eq!(loaded, before);
     }
     #[test]
-    fn microphone_release_unmutes_receiver_in_same_retained_projection() {
-        let mut owner = fresh();
-        let me = DeviceId([1; 32]);
-        let group = GroupId([3; 16]);
-        owner.switch_group(group, me).unwrap();
-        let option = LocalOption::MicrophoneReceiveMuted;
-        owner
-            .edit(option, owner.revision(option).unwrap(), true.write())
-            .unwrap();
-        let muted_revision = owner.revision(option).unwrap();
-        let mut claims = owner.microphone_claims(group);
-        claims.seen_counter = 1;
-        claims.records = vec![ClaimRecord {
-            owner: me,
-            revision: owner.revision(LocalOption::MicrophoneShareClaim).unwrap() + 1,
-            claim: Some(claim(me, 1, true)),
-        }];
-        owner.commit_microphone_claims(group, me, claims.clone()).unwrap();
-        claims.seen_counter = 2;
-        claims.records[0].revision += 1;
-        claims.records[0].claim = Some(claim(me, 2, false));
-        owner.release_microphone_claim(group, me, claims.clone()).unwrap();
-        let loaded = OwnerStore::decode(&owner.encode().unwrap()).unwrap();
-        assert_eq!(loaded.value(option), Some(false.write()));
-        assert_eq!(loaded.revision(option), Some(muted_revision + 1));
-        assert_eq!(loaded.microphone_claims(group), claims);
-        // Releasing an already unmuted receiver never adds an extra mute revision.
-        owner.release_microphone_claim(group, me, claims).unwrap();
-        assert_eq!(owner.revision(option), Some(muted_revision + 1));
-    }
-    #[test]
-    fn group_merge_carries_both_roles_without_crossing_their_claim_namespaces() {
+    fn group_merge_carries_speaker_role() {
         let mut owner = fresh();
         let me = DeviceId([1; 32]);
         let a = GroupId([3; 16]);
         let b = GroupId([4; 16]);
         owner.switch_group(a, me).unwrap();
-        for option in [LocalOption::AudioExitClaim, LocalOption::MicrophoneShareClaim] {
+        for option in [LocalOption::AudioExitClaim] {
             let mut claims = owner.claims_for(a, option);
             let revision = owner.revision(option).unwrap() + 1;
             claims.seen_counter = 7;
@@ -1286,25 +1204,17 @@ mod tests {
         }
         let original = owner.clone();
         owner.merge_group(b, me).unwrap();
-        for option in [LocalOption::AudioExitClaim, LocalOption::MicrophoneShareClaim] {
+        for option in [LocalOption::AudioExitClaim] {
             assert_eq!(owner.claims_for(a, option), original.claims_for(a, option));
             let records = owner.claims_for(b, option);
             assert_eq!(records.seen_counter, 8);
             assert!(records.records[0].claim.as_ref().unwrap().claimed().unwrap());
         }
-        let microphone = owner.microphone_claims(b);
         let mut speaker = owner.claims(b);
         speaker.seen_counter = 9;
         speaker.records[0].revision += 1;
         speaker.records[0].claim = Some(claim(me, 9, false));
         owner.commit_claims(b, me, speaker).unwrap();
-        assert_eq!(owner.microphone_claims(b), microphone);
-        assert_eq!(
-            OwnerStore::decode(&owner.encode().unwrap())
-                .unwrap()
-                .microphone_claims(b),
-            microphone
-        );
     }
     #[test]
     fn group_switch_and_claim_records_commit_one_projection_without_losing_history() {

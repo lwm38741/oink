@@ -317,8 +317,6 @@ button.dev__accessibility { cursor: pointer; }
 .devmenu__label[data-tone="accent"],
 .devmenu__label[data-tone="accent"] .devmenu__glyph { color: var(--ok-accent); }
 
-/* Optical alignment includes the microphone badge; preserve the shared layout gap. */
-.dev-ico[data-glyph="microphone"] { translate: -2.5px; }
 
 /* Online rows reorder by press-and-drag; the line marks the drop slot in the 4px gap. */
 .devs__list > li { position: relative; }

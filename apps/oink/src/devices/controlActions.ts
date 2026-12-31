@@ -1,11 +1,9 @@
-import { ApiFailure } from '../api/transport';
 import type { DeviceControlReply, DeviceControlResult } from '../api/cards';
 
 export type ControlAction =
   | { kind:'card'; resource:'mouse'|'keyboard'|'screen'|'game'|'pause'; desired:string|boolean|number }
   | { kind:'speaker'; mode:'unused'|'forwarding'|'exit' }
-  | { kind:'microphone'; mode:'source'|'receiver'|'muted' }
-  | ({ volume:number; muted:boolean; deferPersistence?:boolean; final?:boolean } & ({kind:'speakerVolume'; output:boolean}|{kind:'microphoneVolume'}));
+  | ({ volume:number; muted:boolean; deferPersistence?:boolean; final?:boolean } & ({kind:'speakerVolume'; output:boolean}));
 export const controlResource = (action:ControlAction) => action.kind==='card' ? action.resource : action.kind;
 const channel = (action:ControlAction) => controlResource(action).replace('Volume','');
 export const CONTROL_TIMEOUT_MS = 10_000;
@@ -16,8 +14,6 @@ export interface ControlObservation {
   volumeReadiness?:'ready'|'wait'|'drop';
   /** This command must finish a prerequisite before applying the final target. */
   intermediate?:boolean;
-  /** Microphone claim revisions can arrive before the resolved mode projection. */
-  microphoneMode?:'source'|'receiver'|'muted';
 }
 export interface ControlActionDeps {
   read:(device:string,action:ControlAction)=>ControlObservation;
@@ -53,7 +49,7 @@ export class ControlActions {
     const intent:Intent={device,action,deadline:setTimeout(()=>this.expire(key,intent),CONTROL_TIMEOUT_MS)};
     this.shown.delete(resource);this.shown.set(resource,intent);
     lane.queue.push(intent);
-    if((action.kind==='speakerVolume'||action.kind==='microphoneVolume')&&action.final&&lane.spacing){clearTimeout(lane.spacing);lane.spacing=null;}
+    if((action.kind==='speakerVolume')&&action.final&&lane.spacing){clearTimeout(lane.spacing);lane.spacing=null;}
     this.publish();this.pump(key,lane);
   }
   targets() {
@@ -100,19 +96,14 @@ export class ControlActions {
         const result=flight.result;
         const refused=result.outcome==='failed'||result.outcome==='refused';
         const fresh=now.token!==flight.before.token;
-        // A published claim revision is not a completed microphone transition:
-        // the audio owner's resolved mode can still lag behind that revision.
-        // Advancing here can release an already-released source again (NotExit).
-        const transitioned=fresh&&(flight.before.microphoneMode===undefined||now.microphoneMode!==flight.before.microphoneMode);
         if(refused) {
           // Concurrent resources/external changes can spend a token. Rebase the
           // latest intent on fresh facts, bounded by its original deadline.
           if(fresh){lane.flight=null;if(superseded)this.retire(flight.intent);else lane.queue.unshift(flight.intent);}
-        } else if(flight.before.intermediate&&!superseded&&transitioned) {
-          // Release may look like Local when the virtual device is absent, but
-          // receiving is still enabled. Finish the explicit disable step.
+        } else if(flight.before.intermediate && !superseded && fresh) {
+          // Re-enable the keyboard before configuring its requested mode.
           lane.flight=null;flight.intent.force=true;lane.queue.unshift(flight.intent);
-        } else if(now.matches || (superseded && (transitioned||(result.outcome==='no_change'&&flight.before.microphoneMode===undefined)))) {
+        } else if(now.matches || (superseded && (fresh||result.outcome==='no_change'))) {
           this.retire(flight.intent);lane.flight=null;
         }
       }
@@ -153,16 +144,10 @@ export class ControlActions {
     this.retire(intent,'outcome_unknown');
     this.pump(key,lane);
   }
-  private reject(key:string,lane:Lane,id:string,error:unknown) {
+  private reject(_key:string,lane:Lane,id:string,_error:unknown) {
     const flight=lane.flight;
     if(!flight||flight.id!==id)return;
-    if(flight.intent.action.kind!=='microphone'&&flight.intent.action.kind!=='microphoneVolume'){
       this.complete(id,{outcome:'failed',reason:'outcome_unknown',unknownCode:null});return;
-    }
-    this.forceSuccessor(lane,flight.intent);
-    this.retire(flight.intent,error instanceof ApiFailure?error.problem.code:'outcome_unknown');
-    lane.flight=null;this.pump(key,lane);
-    void this.deps.refresh().then(()=>this.snapshot(),()=>{});
   }
   private pump(key:string,lane:Lane) {
     if(this.lanes.get(key)!==lane||lane.flight||lane.spacing)return;
@@ -170,13 +155,12 @@ export class ControlActions {
     if(!intent){this.lanes.delete(key);return;}
     const action=intent.action;
     const before=this.deps.read(intent.device,action);
-    if(before.matches&&!intent.force&&action.kind!=='speakerVolume'&&action.kind!=='microphoneVolume'){
+    if(before.matches&&!intent.force&&action.kind!=='speakerVolume'){
       lane.queue.shift();this.retire(intent);this.pump(key,lane);return;
     }
-    if(action.kind==='speakerVolume'||action.kind==='microphoneVolume') {
-      const obsolete=lane.queue.slice(1).some(({action:next})=>action.kind==='microphoneVolume'
-        ?next.kind==='microphone'&&next.mode!=='source'
-        :next.kind==='speaker'&&(next.mode==='exit')!==action.output);
+    if(action.kind==='speakerVolume') {
+      const obsolete=lane.queue.slice(1).some(({action:next})=>
+        next.kind==='speaker'&&(next.mode==='exit')!==action.output);
       if(before.volumeReadiness==='drop'||obsolete){
         lane.queue.shift();this.retire(intent);this.pump(key,lane);return;
       }

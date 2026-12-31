@@ -376,7 +376,7 @@ fn hidden_native_motion_is_observed_without_virtualization() {
 }
 
 #[test]
-fn hidden_native_seam_and_hidden_source_can_depart_to_peer() {
+fn hidden_native_seam_and_hidden_source_stay_local() {
     for gap in [false, true] {
         for hidden_source in [false, true] {
             let mut second = display();
@@ -417,10 +417,10 @@ fn hidden_native_seam_and_hidden_source_can_depart_to_peer() {
                     Some(Point::new(if hidden_source { 1999. } else { 1010. }, 30.)),
                     100
                 ),
-                Disposition::Swallow,
+                Disposition::Pass,
                 "gap={gap}, hidden_source={hidden_source}"
             );
-            assert_eq!(r.focus().holder, PEER);
+            assert_eq!(r.focus().holder, ME);
         }
     }
 }

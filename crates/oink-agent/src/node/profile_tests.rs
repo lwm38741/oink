@@ -83,3 +83,11 @@ async fn prelogin_node_runs_without_content_audio_companions_or_reports() {
     assert!(!home.path().join("reports").exists());
     node.shutdown().await;
 }
+
+#[test]
+fn lite_offers_system_audio_without_recording_or_microphone_notifications() {
+    let profile = Node::offer_profile();
+    assert!(profile.capabilities.iter().any(|cap| cap == "oink.audio/1"));
+    assert!(!profile.audio.is_empty());
+    assert!(!profile.capabilities.iter().any(|cap| cap.contains("microphone")));
+}

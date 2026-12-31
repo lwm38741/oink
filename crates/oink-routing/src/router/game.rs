@@ -198,10 +198,6 @@ impl Router {
             self.game.generation = self.game.authority_generation;
             self.game.tx = (0, 0., 0.);
             self.game.rx.clear();
-            self.resistance = None;
-            if active {
-                self.gap_cancel();
-            }
         }
         self.emit_game_status();
         let peers: Vec<_> = self
@@ -381,16 +377,11 @@ impl Router {
         *prev = (seq, x, y);
         if dx != 0. || dy != 0. {
             self.last_pointer_source = Some(origin);
-            self.gap_sync();
-            if self.gap.is_some()
-                && let Some(from) = self.pointer.clone()
-            {
-                self.escape_gap_motion(origin, &from, (dx, dy), self.input_time);
-                return;
-            }
-            if let Some((source, actual)) = escape_cursor.filter(|(source, _)| *source == origin)
-                && self.escape_cursor_motion(source, &actual, (dx, dy), self.input_time)
-            {
+            if let Some((_, actual)) = escape_cursor.filter(|(source, _)| *source == origin) {
+                // Escape from relative game motion to this desktop only.
+                if !self.system_clip_remote_motion(&actual, (dx, dy)) {
+                    self.move_on_desktop(&actual, (dx, dy));
+                }
                 return;
             }
             self.out.push(Output::Inject(InjectEvent::MoveRelative { dx, dy }));
@@ -555,7 +546,7 @@ mod connection_tests {
     }
 
     #[test]
-    fn game_mode_blocks_edges_and_edge_return_restores_the_owners_mode() {
+    fn game_mode_blocks_edges_and_shortcut_return_restores_the_owners_mode() {
         let (mut a, mut b) = pair();
         let mut layout = crate::SimpleLayout::new();
         let bounds = Rect::new(0., 0., 1000., 600.);
@@ -595,10 +586,9 @@ mod connection_tests {
         b.return_pointer_home();
         deliver(&mut b, &mut a);
         b.set_cursor(Point::new(0., 300.));
-        // A real edge decision uses the same owner restoration as an explicit
-        // focus command. The screens touch, so no gap/portal threshold applies.
         b.local_motion(-5000., 0., Some(Point::new(0., 300.)), 2);
-        assert_eq!(b.holder, a.me(), "ordinary edge routing hands focus back");
+        assert_eq!(b.holder, b.me());
+        b.move_pointer_to(a.me()).unwrap();
         deliver(&mut b, &mut a);
         assert_eq!(a.game_mode().mode, GameMode::On);
         assert!(a.game_mode().active);

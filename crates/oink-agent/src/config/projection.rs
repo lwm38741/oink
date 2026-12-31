@@ -129,23 +129,9 @@ pub(super) fn values(settings: &Settings) -> Vec<(LocalOption, RawValue)> {
         (AudioQuality, a.quality.number().write()),
         (AudioExitClaim, RawValue::Null),
         (MicrophoneShareClaim, RawValue::Null),
-        (
-            MicrophoneControls,
-            map([
-                (1, settings.microphone.volume_percent.write()),
-                (2, settings.microphone.muted.write()),
-            ]),
-        ),
-        (MicrophoneReceiveMuted, settings.microphone.receive_muted.write()),
-        (
-            MicrophoneInput,
-            settings
-                .microphone
-                .input
-                .as_ref()
-                .map(|v| oink_protocol::v1::schema::Text::<512>(v.clone()))
-                .write(),
-        ),
+        (MicrophoneControls, map([(1, 100u8.write()), (2, false.write())])),
+        (MicrophoneReceiveMuted, true.write()),
+        (MicrophoneInput, RawValue::Null),
         (SyncSystemArrangement, settings.sync_system_arrangement.write()),
         (DisableHiddenDisplays, settings.disable_hidden_displays.write()),
     ]
@@ -392,16 +378,7 @@ pub(super) fn apply(owner: &OwnerStore, settings: &mut Settings) -> Result<(), S
             MacScrollFeel => settings.routing.mac_scroll_feel = bool::read(&value)?,
             SyncSystemArrangement => settings.sync_system_arrangement = bool::read(&value)?,
             DisableHiddenDisplays => settings.disable_hidden_displays = bool::read(&value)?,
-            MicrophoneControls => {
-                let value = dto::ForwardingControlsValue::read(&value)?;
-                settings.microphone.volume_percent = value.volume_percent()?;
-                settings.microphone.muted = value.muted()?;
-            }
-            MicrophoneReceiveMuted => settings.microphone.receive_muted = bool::read(&value)?,
-            MicrophoneInput => {
-                settings.microphone.input = Option::<oink_protocol::v1::schema::Text<512>>::read(&value)?.map(|v| v.0)
-            }
-            AudioExitClaim | MicrophoneShareClaim => {}
+            AudioExitClaim | MicrophoneShareClaim | MicrophoneInput | MicrophoneReceiveMuted | MicrophoneControls => {}
             _ => return Err(StoreError::Invalid),
         }
     }
