@@ -244,7 +244,8 @@ export function App() {
     </SideContextMenu>;
     // oink-ui ships built-in component strings (default aria labels, key names)
     // in zh-CN and en-US only; Japanese and Korean use its English strings.
-    return <OinkProvider locale={language === 'zh-Hans' ? 'zh-CN' : 'en-US'} defaultAccent="pink">
+    // Use native rounded corners on WebKit without per-frame SVG fallback work.
+    return <OinkProvider cornerFallback={false} locale={language === 'zh-Hans' ? 'zh-CN' : 'en-US'} defaultAccent="pink">
     <div className="oink-app" data-home={!remotePaused && navMode !== "settings" ? "" : undefined} data-view={view} data-platform={platform} data-edge-to-edge={maximized ? "" : undefined}>
       {view === 'main' && <div className="win-shadow" aria-hidden="true"><div className="win-shadow__shape"/></div>}
       {body}{view === 'main' && !maximized && <ResizeEdges platform={platform}/>}{(view==='main'||view==='panel')&&<StatusNotices/>}
