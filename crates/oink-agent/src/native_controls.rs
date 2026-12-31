@@ -44,18 +44,6 @@ fn label(language: UiLanguage, id: &str) -> &'static str {
             "ポインターのロックを解除",
             "포인터 잠금 해제",
         ],
-        "hide-screens" => [
-            "Hide all screens",
-            "隐藏全部屏幕",
-            "すべての画面を隠す",
-            "모든 화면 숨기기",
-        ],
-        "show-screens" => [
-            "Show all screens",
-            "显示全部屏幕",
-            "すべての画面を表示",
-            "모든 화면 표시",
-        ],
         "pause" => ["Pause sharing", "暂停共享", "共有を一時停止", "공유 일시 중지"],
         "resume" => ["Resume sharing", "恢复共享", "共有を再開", "공유 재개"],
         "show" => ["Show main window", "显示主界面", "メインウインドウを表示", "주 창 표시"],
@@ -161,7 +149,6 @@ pub fn model(view: &DeviceCardsView, language: UiLanguage) -> Model {
         invokable(status.map(|s| &s.speaker.make_exit_action)),
     ));
     let locked = status.is_some_and(|s| s.cursor.locked_device.is_some());
-    let hidden = status.is_some_and(|s| s.screen.configured_mode == Some(SharingMode::Local));
     let pause = card.and_then(|c| c.pause.as_ref());
     Model {
         groups: vec![
@@ -197,17 +184,6 @@ pub fn model(view: &DeviceCardsView, language: UiLanguage) -> Model {
                 None,
                 status
                     .is_some_and(|s| !matches!(s.cursor.context, CursorContext::Unknown | CursorContext::LocalPaused)),
-            ),
-            entry(
-                if hidden { "show-screens" } else { "hide-screens" },
-                None,
-                invokable(status.map(|s| {
-                    if hidden {
-                        &s.actions.screen_shared
-                    } else {
-                        &s.actions.screen_local
-                    }
-                })),
             ),
             entry(
                 if pause.is_some_and(|p| p.paused) {
@@ -315,8 +291,6 @@ pub fn dispatch(api: &dyn crate::api::AgentApi, id: &str) -> crate::api::ApiResu
     let status = card.status.as_ref();
     let action = match id {
         "pause" | "resume" => card.pause.as_ref().map(|p| &p.action),
-        "hide-screens" => status.map(|s| &s.actions.screen_local),
-        "show-screens" => status.map(|s| &s.actions.screen_shared),
         "keyboard-disabled" => status.map(|s| &s.actions.keyboard_disabled),
         "keyboard-local" => status.map(|s| &s.actions.keyboard_local),
         "keyboard-shared" => status.map(|s| &s.actions.keyboard_shared),
@@ -496,7 +470,7 @@ mod tests {
         let menu = model(&view, UiLanguage::SimplifiedChinese);
         assert_eq!(
             menu.groups.iter().map(|g| g.label.as_str()).collect::<Vec<_>>(),
-            ["键盘", "鼠标", "游戏模式", "音频", "麦克风"]
+            ["键盘", "鼠标", "游戏模式", "音频"]
         );
         assert_eq!(item(&menu, "audio-forward").label, "转发");
         assert!(!item(&menu, "audio-forward").enabled);

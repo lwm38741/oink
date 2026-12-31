@@ -61,6 +61,7 @@ impl GameState {
 }
 
 impl Router {
+    #[cfg(test)]
     pub(super) fn owner_game_active(&self) -> bool {
         self.game.owner.active
     }

@@ -71,15 +71,6 @@ impl Side {
     pub fn is_vertical(self) -> bool {
         matches!(self, Side::Left | Side::Right)
     }
-
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Side::Left => 0,
-            Side::Top => 1,
-            Side::Right => 2,
-            Side::Bottom => 3,
-        }
-    }
 }
 
 /// 屏幕物理尺寸的来源。

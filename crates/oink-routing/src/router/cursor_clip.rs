@@ -167,6 +167,7 @@ impl Router {
 /// bounds, including negative origins, never against the group canvas or an
 /// intersection. A clip spanning monitors has a negative gap on each candidate
 /// and stays ordinary confinement; we must not manufacture passive internal seams.
+#[cfg(test)]
 pub(super) fn passive_clip(clip: Rect, bounds: Rect) -> bool {
     let gaps = [
         clip.x - bounds.x,
