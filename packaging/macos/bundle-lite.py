@@ -24,7 +24,7 @@ for ui in [False, True]:
     shutil.copy2(root / 'apps/oink/src-tauri/icons/icon.icns', resources)
     shutil.copy2(args.binaries / binary, contents / 'MacOS' / binary)
     info = dict(CFBundleExecutable=binary, CFBundleIdentifier=identifier + ('.ui' if ui else ''),
-                CFBundlePackageType='APPL', CFBundleShortVersionString='0.3.7', CFBundleVersion='2',
+                CFBundlePackageType='APPL', CFBundleShortVersionString='0.3.7', CFBundleVersion='3',
                 CFBundleIconFile='icon.icns', LSMinimumSystemVersion='14.2', LSUIElement=True,
                 NSHighResolutionCapable=True, **DECLARATIONS, **STRINGS['en'])
     if not ui:

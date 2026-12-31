@@ -1830,13 +1830,18 @@ impl Owner {
         }
     }
     fn broadcast(&mut self, message: Message) {
-        for id in self
+        // Send the original to the last peer. A two-device group needs no
+        // deep copy of its facts or state payload.
+        let mut peers = self
             .sessions
             .iter()
             .filter_map(|(id, l)| l.ready.then_some(*id))
-            .collect::<Vec<_>>()
-        {
-            let _ = self.send(id, message.clone());
+            .collect::<Vec<_>>();
+        if let Some(last) = peers.pop() {
+            for id in peers {
+                let _ = self.send(id, message.clone());
+            }
+            let _ = self.send(last, message);
         }
     }
     fn member_candidates(&self, peer: DeviceId) -> Vec<SocketAddr> {

@@ -17,8 +17,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
       CARGO_PROFILE_RELEASE_STRIP: symbols
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
     steps:
@@ -50,7 +50,7 @@ jobs:
         run: cargo check --locked -p oink-ui -p oink-agent --features oink-ui/custom-protocol --tests --keep-going --message-format short
       - name: Build x64
         if: inputs.mode == 'build'
-        timeout-minutes: 15
+        timeout-minutes: 22
         run: cargo build --locked --release -p oink-ui --features custom-protocol --bin oink --message-format short
       - name: Package KVM Lite
         if: inputs.mode == 'build'

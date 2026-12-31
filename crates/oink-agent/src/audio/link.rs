@@ -653,6 +653,16 @@ impl Owner {
             && (self.provisional || self.encoded.as_ref().is_none_or(|output| !output.sleeping()));
         let deadline = if active_capture || self.playback.is_some() {
             now + Duration::from_millis(20)
+        } else if self.capture.is_none()
+            && self.starting_playback.is_none()
+            && self.receivers.is_empty()
+            && self.resolution.owner().is_none()
+            && self.mute_cleanup_error.is_none()
+            && !self.report_pending
+        {
+            // No route or media. Commands, device notifications, power,
+            // deferred writes and stream deadlines still wake us directly.
+            self.report_at + Duration::from_secs(3)
         } else {
             self.report_at + Duration::from_secs(1)
         };

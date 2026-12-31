@@ -279,7 +279,13 @@ impl Node {
                     }
                     let status = input.status();
                     let scope = status.focus_info.as_ref().map(|f| (f.epoch, f.holder));
-                    let raw = backend.pointer_capture_sample();
+                    // A parked source cannot hold capture. Still send the empty
+                    // transition to clear detection; keep the active 50 ms clock.
+                    let raw = if status.pointer_focus && !status.paused {
+                        backend.pointer_capture_sample()
+                    } else {
+                        None
+                    };
                     let eligible = status.pointer_focus
                         && !status.paused
                         && status

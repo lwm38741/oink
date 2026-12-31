@@ -540,7 +540,8 @@ pub fn sync_activation(app: &AppHandle) {
         if app.webview_windows().is_empty() {
             let app = app.clone();
             *timer = Some(tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                // Only the UI exits. Allow rapid reopen without retaining WebKit for a minute.
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 crate::app::on_main(&app, |app| {
                     if app.webview_windows().is_empty() {
                         app.exit(0);

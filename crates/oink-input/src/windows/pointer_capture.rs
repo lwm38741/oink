@@ -50,15 +50,6 @@ pub(super) fn sample() -> Option<CaptureSample> {
         }
         let showing = info.flags.0 & CURSOR_SHOWING.0 != 0;
         let suppressed = info.flags.0 & CURSOR_SUPPRESSED.0 != 0;
-        let transparent = if showing && !suppressed {
-            transparent_cursor(info.hCursor)
-        } else {
-            None
-        };
-        let application_hidden = cursor_hidden(showing, suppressed, transparent);
-        // Preserve actual invisibility for the pointer trail; suppression is
-        // excluded from capture via application_hidden, not by showing a trail.
-        let hidden = !showing || suppressed || transparent == Some(true);
         let mut clip = RECT::default();
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -79,6 +70,15 @@ pub(super) fn sample() -> Option<CaptureSample> {
             && GetWindowRect(foreground, &mut window).is_ok()
             && GetMonitorInfoW(MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL), &mut monitor).as_bool()
             && bounds(window).covers(bounds(monitor.rcMonitor));
+        // The Windows detector requires confinement or fullscreen. A visible
+        // cursor outside both cannot trigger capture, even with a blank image.
+        let transparent = if showing && !suppressed && (confined || fullscreen) {
+            transparent_cursor(info.hCursor)
+        } else {
+            None
+        };
+        let application_hidden = cursor_hidden(showing, suppressed, transparent);
+        let hidden = !showing || suppressed || transparent == Some(true);
         // Avoid combining two different cursor/foreground states across GDI work.
         let mut after = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,

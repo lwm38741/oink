@@ -319,7 +319,9 @@ pub(super) async fn run(
         }
         if ended >= network.next_snapshot {
             network.publish();
-            network.next_snapshot = ended + Duration::from_millis(100);
+            // Only periodic snapshots. Link events still publish immediately;
+            // transport, heartbeat and input deadlines are independent.
+            network.next_snapshot = ended + Duration::from_millis(250);
         }
         if progress {
             expected = Some(ended);

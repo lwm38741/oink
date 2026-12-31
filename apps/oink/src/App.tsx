@@ -130,8 +130,9 @@ export function App() {
     useEffect(() => {if(prefs.local)void shell.setLogLevel(prefs.local.log_level).catch(()=>agent.fail('unavailable'));},[prefs.local?.log_level]);
     useEffect(() => {if(prefs.local)void shell.setLanguage(prefs.local.ui_language).catch(()=>agent.fail('unavailable'));},[prefs.local?.ui_language]);
     useEffect(() => {
-        void shell.liveViews({stats:false,card_signals:view==='main'||view==='panel'}).catch(()=>agent.fail('unavailable'));
-    },[view]);
+        const cards = view === 'panel' || (view === 'main' && navMode === 'devices');
+        void shell.liveViews({stats:false,card_signals:cards}).catch(()=>agent.fail('unavailable'));
+    },[view, navMode]);
     const fail = reportBackendFailure;
     const permissionPage = () => { setNavMode('settings'); setNavOpen(true); setJump({ section: 'permissions', n: Date.now() }); };
     const invoke = async (id: string, resource: string, desired: string | boolean | number) => {
