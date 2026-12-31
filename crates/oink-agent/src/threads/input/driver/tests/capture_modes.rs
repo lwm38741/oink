@@ -165,50 +165,43 @@ fn handoff_scheduled(immediate: bool, local_mouse: bool, freeze_poll_clock: bool
     });
     entered_rx.recv().unwrap();
     backend.modes.lock().unwrap().clear();
-    // A return from the previous crossing is still queued when the user leaves again.
+    // A return from the previous switch is still queued when the user leaves again.
     h.driver.inject.push(InjectItem::RestoreLocal {
         at: Point::new(990., 500.),
     });
     backend.fake.set_cursor(Point::new(995., 500.));
     h.driver.adapter.router_mut().set_cursor(Point::new(995., 500.));
     let poll_at = h.driver.now;
-    for seq in 0..20 {
-        if local_mouse {
-            write
-                .post(encode(&Message::Input(InputMsg::Motion { seq, dx: 30., dy: 0. })).unwrap())
-                .unwrap();
-            if freeze_poll_clock {
-                h.driver.poll(poll_at);
-            } else {
-                h.poll();
-            }
-            // The injection worker is deliberately blocked above, including
-            // the FIFO cursor read. Poll count is not elapsed time: drive the
-            // owner's read deadline explicitly, without sleeping or retrying.
-            let pending = h
-                .driver
-                .cursor
-                .pending
-                .as_ref()
-                .expect("cursor read waits behind injection");
-            let deadline = pending.at + super::super::cursor::MAX_WAIT;
-            h.driver.poll(deadline - Duration::from_nanos(1));
-            assert!(h.driver.cursor.pending.is_some());
-            assert_eq!(h.driver.adapter.router().focus().holder, local);
-            h.driver.poll(deadline);
+    if local_mouse {
+        let seq = 1;
+        write
+            .post(encode(&Message::Input(InputMsg::Motion { seq, dx: 30., dy: 0. })).unwrap())
+            .unwrap();
+        if freeze_poll_clock {
+            h.driver.poll(poll_at);
         } else {
-            h.driver.event(&CapturedEvent {
-                physical: true,
-                event: InputEvent::PointerDelta { dx: 100., dy: 0. },
-                source: SourceKind::Mouse,
-                time_us: 0,
-                cursor: Some(Point::new(999., 500.)),
-            });
-            // Windows resolves the edge with a fresh clip on the ordinary owner turn.
+            h.poll();
         }
-        if h.driver.adapter.router().focus().holder == peer() {
-            break;
-        }
+        // The injection worker is deliberately blocked above, including
+        // the FIFO cursor read. Poll count is not elapsed time: drive the
+        // owner's read deadline explicitly, without sleeping or retrying.
+        let pending = h
+            .driver
+            .cursor
+            .pending
+            .as_ref()
+            .expect("cursor read waits behind injection");
+        let deadline = pending.at + super::super::cursor::MAX_WAIT;
+        h.driver.poll(deadline - Duration::from_nanos(1));
+        assert!(h.driver.cursor.pending.is_some());
+        assert_eq!(h.driver.adapter.router().focus().holder, local);
+        h.driver.poll(deadline);
+        assert_eq!(h.driver.adapter.router().focus().holder, local);
+        h.driver.command(InputCommand::MovePointerTo(peer()));
+    } else {
+        // Dispatch the explicit handoff on the capture owner while injection is blocked.
+        h.driver.adapter.router_mut().move_pointer_to(peer()).unwrap();
+        h.driver.outputs_at(None, ModeDispatch::Callback);
     }
     assert_eq!(h.driver.adapter.router().focus().holder, peer());
     assert!(

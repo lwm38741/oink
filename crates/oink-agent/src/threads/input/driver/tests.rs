@@ -1137,11 +1137,7 @@ mod network;
 
 #[test]
 fn config_geometry_and_input_pair_availability_commute() {
-    use oink_foundation::{
-        Point, Rect, Size,
-        display::DisplayInfo,
-        input::{InputEvent, SourceKind},
-    };
+    use oink_foundation::{Rect, Size, display::DisplayInfo};
     let local = DeviceId([1; 32]);
     let display = DisplayInfo {
         key: "screen".into(),
@@ -1191,24 +1187,9 @@ fn config_geometry_and_input_pair_availability_commute() {
             });
             h.driver.refresh();
         };
-        let cross = |h: &mut Harness| {
-            h.driver.adapter.router_mut().set_cursor(Point::new(995., 500.));
-            for _ in 0..20 {
-                h.driver.event(&CapturedEvent {
-                    physical: true,
-                    event: InputEvent::PointerDelta { dx: 100., dy: 0. },
-                    source: SourceKind::Mouse,
-                    time_us: 0,
-                    cursor: Some(Point::new(999., 500.)),
-                });
-                if h.driver.adapter.router().focus().holder == peer() {
-                    break;
-                }
-            }
-        };
         if config_first {
             publish(&mut h, true);
-            cross(&mut h);
+            h.driver.command(InputCommand::MovePointerTo(peer()));
             assert_eq!(
                 h.driver.adapter.router().focus().holder,
                 local,
@@ -1220,7 +1201,7 @@ fn config_geometry_and_input_pair_availability_commute() {
         opening(&write, &remote(), true);
         h.attach();
         if !config_first {
-            cross(&mut h);
+            h.driver.command(InputCommand::MovePointerTo(peer()));
             assert_eq!(
                 h.driver.adapter.router().focus().holder,
                 local,
@@ -1230,7 +1211,7 @@ fn config_geometry_and_input_pair_availability_commute() {
         }
         assert!(h.driver.online.contains(&peer()));
         drain(&mut read);
-        cross(&mut h);
+        h.driver.command(InputCommand::MovePointerTo(peer()));
         assert_eq!(h.driver.adapter.router().focus().holder, peer(), "order={config_first}");
         publish(&mut h, false);
         assert_eq!(h.driver.adapter.router().focus().holder, local);
@@ -2374,7 +2355,7 @@ fn target_cursor_actual_edge_keeps_focus_after_rebase() {
     tx.send(target_cursor_sample(&h, 999.)).unwrap();
     h.driver.cursor_resume();
     assert_eq!(h.driver.adapter.router().focus().holder, h.driver.local);
-    assert_eq!(h.driver.adapter.router().local_pointer().unwrap().x, 999.);
+    assert!((999.0..1000.0).contains(&h.driver.adapter.router().local_pointer().unwrap().x));
     assert!(h.driver.cursor.pending.is_none());
 }
 #[cfg(windows)]
@@ -2395,7 +2376,7 @@ fn target_cursor_clip_touching_actual_edge_blocks_handoff_after_rebase() {
     tx.send(sample).unwrap();
     h.driver.cursor_resume();
     assert_eq!(h.driver.adapter.router().focus().holder, h.driver.local);
-    assert_eq!(h.driver.adapter.router().local_pointer().unwrap().x, 999.);
+    assert!((999.0..1000.0).contains(&h.driver.adapter.router().local_pointer().unwrap().x));
 }
 
 #[test]

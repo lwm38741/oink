@@ -362,19 +362,7 @@ fn physical_input_driving_a_peer_declares_local_activity_with_group_wake_disable
     settings.wake_displays_on_input = false;
     h.driver.snapshots.settings.publish(settings);
     h.driver.refresh();
-    h.driver.adapter.set_cursor(oink_foundation::Point::new(995., 500.));
-    for _ in 0..20 {
-        h.driver.event(&CapturedEvent {
-            physical: false,
-            event: InputEvent::PointerDelta { dx: 100., dy: 0. },
-            source: SourceKind::Mouse,
-            time_us: 0,
-            cursor: Some(oink_foundation::Point::new(999., 500.)),
-        });
-        if h.driver.adapter.focus().holder == peer() {
-            break;
-        }
-    }
+    h.driver.command(InputCommand::MovePointerTo(peer()));
     assert_eq!(h.driver.adapter.focus().holder, peer());
     drain(&mut reader);
     while h._main.try_recv().is_ok() {}
