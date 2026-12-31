@@ -12,7 +12,7 @@ export function PermissionControl({ id, state, grant }: { id: PermissionId; stat
   if (state === 'not_required') return <span className="setp__note">{tr('无需授权')}</span>;
   if (state === 'granted') return <span className="ob-granted setp__granted"><Icon name="check-circle"/>{tr('已授权')}</span>;
   const fallback = grant.requested.has(id) && grant.canOpenSettings;
-  return <PermissionButton variant="accent" loading={grant.pending.has(id)} onClick={() => grant.grant(id)}>
+  return <PermissionButton variant="accent" loading={grant.pending.has(id) || undefined} onClick={() => grant.grant(id)}>
     {fallback || (id === 'network' && state === 'denied') ? tr('打开设置') : tr('前往授权')}
   </PermissionButton>;
 }
