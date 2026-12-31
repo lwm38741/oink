@@ -348,7 +348,7 @@ async fn three_nodes_manual_coordinates_offline_and_restart_scenario() {
     })
     .await;
     assert_eq!(rect_of(&c, idc), gamma_rect);
-    assert!(c.input_settings().unwrap().gap_travel);
+    assert!(c.layout().0.settings.gap_travel);
     assert_eq!(c.input_settings().unwrap().event_frequency, c_frequency);
     // 之后没有人再发布新版本（接收方不做变换，不会来回重发）。
     let settled = a.layout().1;

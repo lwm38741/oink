@@ -41,7 +41,6 @@ mod cursor_clip;
 mod cursor_clip_tests;
 #[cfg(test)]
 mod entry_policy_tests;
-mod entry_protection;
 mod escape_cursor;
 pub use contacts::{ContactsPath, TouchpadRoute, TouchpadSource};
 mod emergency_input;
@@ -467,7 +466,6 @@ pub struct Router {
     keys: HashMap<KeyCode, Vec<Target>>,
     buttons: HashMap<MouseButton, Target>,
     cursor_clip: cursor_clip::CursorClip,
-    entry_protection: entry_protection::EntryProtectionState,
     scroll_target: Option<ScrollRoute<Target>>,
     /// 一次触摸板手势（`InputEvent::Gesture`）从开始到结束锁定的目标。
     gesture_lock: Option<Target>,
@@ -601,7 +599,6 @@ impl Router {
             keys: HashMap::new(),
             buttons: HashMap::new(),
             cursor_clip: Default::default(),
-            entry_protection: Default::default(),
             scroll_target: None,
             gesture_lock: None,
             source_gesture: None,
@@ -1386,7 +1383,6 @@ impl Router {
     /// 取走待执行的输出（按产生顺序）。
     pub fn drain_outputs(&mut self) -> Vec<Output> {
         self.refresh_windows_locks();
-        self.sync_entry_protection();
         self.constrain_system_clip_outputs();
         std::mem::take(&mut self.out)
     }
@@ -2226,7 +2222,7 @@ impl Router {
                 }
             }
             ControlMsg::FocusLock { state } => self.receive_focus_lock(state),
-            ControlMsg::EntryProtection { state } => self.receive_entry_protection(from, state),
+            ControlMsg::EntryProtection { .. } => {}, // reserved v1 packet
             ControlMsg::LockEscape { held } => {
                 if held != self.lock_escape_sources.contains(&from) {
                     self.lock_escape_changed();
@@ -3711,7 +3707,6 @@ impl Router {
         if self.lock_escape_sources.remove(&peer) {
             self.lock_escape_changed();
         }
-        self.forget_entry_protection(peer);
         self.cancel_caps_peer(peer);
         self.remote_volume_origins.remove(&peer);
         if self.locked_device() == Some(peer) {

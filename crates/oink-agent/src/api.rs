@@ -1034,8 +1034,6 @@ pub struct InputSettings {
     /// Respond to group user activity by waking displays.
     #[serde(default = "default_return_pointer_on_display_sleep")]
     pub wake_displays_on_input: bool,
-    /// Group setting stored and shared with the layout.
-    pub gap_travel: bool,
 }
 
 pub(crate) fn keyboard_release_keys() -> Vec<String> {
@@ -2347,7 +2345,6 @@ fn test_input_settings() -> InputSettings {
         gestures_enabled: true,
         return_pointer_on_display_sleep: true,
         wake_displays_on_input: true,
-        gap_travel: false,
     }
 }
 #[cfg(test)]

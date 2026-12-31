@@ -540,7 +540,6 @@ fn passive_three_owners_keep_game_lock_and_clip_across_pointer_hotkey_visits() {
         settle_trio(&mut routers);
         assert!(routers[0].owner_game_active());
         assert!(routers[1].owner_pointer_locked);
-        assert_eq!(routers[2].local_entry_protection().passive_displays, ["c"]);
         for r in &routers {
             assert_eq!(r.holder, destination);
             assert_eq!(r.game_mode().active, destination == A, "game badge follows holder");
@@ -549,9 +548,6 @@ fn passive_three_owners_keep_game_lock_and_clip_across_pointer_hotkey_visits() {
                 (destination == B).then_some(B),
                 "lock badge follows holder"
             );
-            for (id, name) in [(A, "a"), (B, "b"), (C, "c")] {
-                assert!(r.protected_entry(&ScreenId::new(id, name)));
-            }
         }
     }
 }

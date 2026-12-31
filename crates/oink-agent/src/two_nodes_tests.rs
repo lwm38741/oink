@@ -414,8 +414,7 @@ async fn pair_route_layout_disconnect_scenario() {
     assert_eq!(revision, an.layout().1.revision);
     sessions_unchanged("checkpoint 1");
 
-    // The pointer scenario below needs a horizontal portal regardless of which
-    // device sorted first or how the preceding move preview separated overlap.
+    // Adjacent screens still sync geometry but must not switch automatically.
     let placements = an
         .layout()
         .0
@@ -432,31 +431,33 @@ async fn pair_route_layout_disconnect_scenario() {
     assert_layout_files_equal(&an, &bn);
     sessions_unchanged("checkpoint 2");
 
-    let la = an.layout().0;
-    let ax = la.screens.iter().find(|s| s.id.device == an.id()).unwrap().rect.x;
-    let bx = la.screens.iter().find(|s| s.id.device == bn.id()).unwrap().rect.x;
-    let dir = if bx > ax { 1.0 } else { -1.0 };
-
-    // ---- 焦点：A 的鼠标推到通往 B 的边缘 → B 成为焦点机；A 的位移在 B 上按毫米注入；按键只到 B。
-    a.input
-        .set_cursor(Point::new(if dir > 0.0 { 1580.0 } else { 20.0 }, 500.0));
+    common::active(&[&an, &bn]).await;
+    key(&a.input, KeyCode::keyboard(4), true);
+    key(&a.input, KeyCode::keyboard(4), false);
+    let shared_focus = |holder| {
+        [&an, &bn]
+            .into_iter()
+            .all(|node| node.focus().is_some_and(|focus| focus.device.0 == holder))
+    };
+    wait_for("shared focus on A", 5., || shared_focus(an.id())).await;
+    a.input.set_cursor(Point::new(1580., 500.));
     for _ in 0..20 {
-        os_move(&a.input, 10.0 * dir);
+        os_move(&a.input, 10.);
         tokio::time::sleep(Duration::from_millis(10)).await;
-        if an.input_status().unwrap().focus_info.clone().unwrap().holder == bn.id() {
-            break;
-        }
+        assert!(shared_focus(an.id()), "edge movement must keep control on A");
     }
-    wait_for("B holds focus", 3.0, || {
-        bn.input_status().unwrap().focus_info.clone().unwrap().holder == bn.id()
+    let target = bn.id();
+    api(&an, move |node| {
+        node.on_hotkey(&format!("move_pointer_to:{}", target.to_hex()))
     })
     .await;
+    wait_for("shortcut transfers focus to B", 3., || shared_focus(target)).await;
     wait_for("A applies remote capture", 3.0, || {
         matches!(a.input.mode(), Some(CaptureMode::Remote { .. }))
     })
     .await;
     // The focus claim can precede FocusEnter and its native entry warp. An
-    // ordered key after the crossing flushes that motion before we take the
+    // ordered key after the shortcut flushes that motion before we take the
     // displacement baseline; observing the holder alone can still see x=800.
     let barrier = KeyCode::keyboard(0x68);
     key(&a.input, barrier, true);
@@ -471,7 +472,7 @@ async fn pair_route_layout_disconnect_scenario() {
     b.input.take_injected();
     let before = b.input.cursor_position().unwrap();
     for _ in 0..10 {
-        os_move(&a.input, 10.0 * dir);
+        os_move(&a.input, 10.0);
     }
     key(&a.input, KeyCode::keyboard(0x04), true);
     let bi = b.input.clone();
@@ -484,10 +485,7 @@ async fn pair_route_layout_disconnect_scenario() {
     // one native injection per captured sample. The key follows the final move.
     // 同样的物理尺寸（0.25 mm/单位）：100 单位 → 100 单位。
     let after = bi.cursor_position().unwrap();
-    assert!(
-        ((after.x - before.x) - 100.0 * dir).abs() < 1.0,
-        "{before:?} → {after:?}"
-    );
+    assert!(((after.x - before.x) - 100.0).abs() < 1.0, "{before:?} → {after:?}");
     assert!(
         a.input
             .take_injected()
@@ -513,24 +511,6 @@ async fn pair_route_layout_disconnect_scenario() {
         injected(&b.input).key_events >= before_audio + 2
     })
     .await;
-
-    // Group gap mode travels through the settings API and the existing layout
-    // publication path, in both directions, and is persisted identically.
-    assert!(!an.input_settings().unwrap().gap_travel);
-    let mut input = an.input_settings().unwrap();
-    input.gap_travel = true;
-    api(&an, move |n| n.set_input_settings(input.into())).await.unwrap();
-    wait_for("gap setting on B", 5.0, || bn.input_settings().unwrap().gap_travel).await;
-    wait_for("gap layout persisted", 5.0, || bn.layout().1 == an.layout().1).await;
-    assert!(bn.layout().0.settings.gap_travel);
-    assert_layout_files_equal(&an, &bn);
-    let mut input = bn.input_settings().unwrap();
-    input.gap_travel = false;
-    api(&bn, move |n| n.set_input_settings(input.into())).await.unwrap();
-    wait_for("gap setting off on A", 5.0, || !an.input_settings().unwrap().gap_travel).await;
-    wait_for("gap off layout persisted", 5.0, || bn.layout().1 == an.layout().1).await;
-    assert_layout_files_equal(&an, &bn);
-    sessions_unchanged("checkpoint 5");
 
     // Pacing is local source state; edits do not mutate the peer or geometry.
     use crate::api::EventFrequency;

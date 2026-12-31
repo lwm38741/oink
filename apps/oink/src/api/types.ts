@@ -163,8 +163,6 @@ export interface InputSettings {
 
   return_pointer_on_display_sleep: boolean;
 
-  /** Group setting, stored and shared with the layout. */
-  gap_travel: boolean;
 }
 
 export interface PeerStatus {

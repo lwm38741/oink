@@ -2010,8 +2010,8 @@ fn cursor_clip_queries_on_remote_decision_and_release_without_waiting_for_poll()
     assert_eq!(h.driver.adapter.router().system_cursor_clip_status().0, None);
     assert_eq!(
         h.driver.adapter.router().focus().holder,
-        peer(),
-        "release permits the very next crossing"
+        h.driver.local,
+        "releasing the clip must not transfer control"
     );
     // A native callback may consume the cache but never perform the OS query.
     let reads = backend.system_clip_reads();
@@ -2360,7 +2360,7 @@ fn target_cursor_no_reconciliation_for_game_relative_motion() {
 }
 
 #[test]
-fn target_cursor_actual_edge_drives_handoff_instead_of_the_old_interior_prediction() {
+fn target_cursor_actual_edge_keeps_focus_after_rebase() {
     let (mut h, _, _) = target_cursor_fixture();
     h.driver.message(
         peer(),
@@ -2373,7 +2373,8 @@ fn target_cursor_actual_edge_drives_handoff_instead_of_the_old_interior_predicti
     let tx = target_cursor_replace_read(&mut h);
     tx.send(target_cursor_sample(&h, 999.)).unwrap();
     h.driver.cursor_resume();
-    assert_eq!(h.driver.adapter.router().focus().holder, peer());
+    assert_eq!(h.driver.adapter.router().focus().holder, h.driver.local);
+    assert_eq!(h.driver.adapter.router().local_pointer().unwrap().x, 999.);
     assert!(h.driver.cursor.pending.is_none());
 }
 #[cfg(windows)]
@@ -2481,7 +2482,7 @@ fn passive_game_stream(h: &mut Harness) -> (u64, u64) {
 }
 
 #[test]
-fn passive_game_fresh_native_edge_crosses_but_timeout_and_recenter_do_not() {
+fn passive_game_escape_keeps_focus_on_edge_timeout_and_recenter() {
     for outcome in ["edge", "timeout", "recenter"] {
         let (mut h, backend, _) = target_cursor_fixture();
         let (epoch, generation) = passive_game_stream(&mut h);
@@ -2516,7 +2517,7 @@ fn passive_game_fresh_native_edge_crosses_but_timeout_and_recenter_do_not() {
             h.driver.cursor_resume();
         }
         let focus = h.driver.adapter.router().focus();
-        assert_eq!(focus.holder == peer(), outcome == "edge", "{outcome}");
+        assert_eq!(focus.holder, h.driver.local, "{outcome}");
         assert!(h.driver.cursor.pending.is_none());
     }
 }

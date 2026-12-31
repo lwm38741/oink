@@ -72,11 +72,7 @@ async fn stale_automatic_restore_preserves_a_newer_manual_layout_and_source() {
     assert_eq!(group.applied().as_ref(), manual.as_ref());
     assert!(
         group
-            .edit_layout_if_current(
-                manual,
-                Box::new(|layout| layout.settings.gap_travel = !layout.settings.gap_travel),
-                dto::LayoutSource::Default
-            )
+            .edit_layout_if_current(manual, Box::new(|_| {}), dto::LayoutSource::Default)
             .unwrap()
     );
     assert_eq!(group.applied().layout_source, dto::LayoutSource::Default);

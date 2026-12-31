@@ -356,7 +356,14 @@ async fn restart_adopts_resident_layout_and_current_displays_scenario() {
     b.shutdown().await;
     a.link_config()
         .unwrap()
-        .edit_settings(Box::new(|settings| settings.gap_travel = !settings.gap_travel))
+        .edit_layout(
+            Box::new(|layout| {
+                for screen in &mut layout.screens {
+                    screen.rect.y += 0.25;
+                }
+            }),
+            oink_protocol::v1::dto::LayoutSource::Manual,
+        )
         .unwrap();
     let expected = a.layout().0;
     displays[1].change_pixels();

@@ -36,17 +36,6 @@ fn layout(screens: Vec<ScreenPlacement>) -> Layout {
 }
 
 /// 视平面 plane 位置 → ScreenPos。
-fn at(t: &Topology, id: &ScreenId, plane: Point) -> ScreenPos {
-    ScreenPos {
-        screen: id.clone(),
-        local: t.from_plane(id, plane).unwrap(),
-    }
-}
-
-fn plane(t: &Topology, p: &ScreenPos) -> Point {
-    t.to_plane(p).unwrap()
-}
-
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < (1e-6 / 686.0)
 }
@@ -132,15 +121,6 @@ fn auto_arranges_within_device_by_system_layout() {
     let xb = b.local_to_plane(Point::new(906.0, 0.0)).x;
     let xe = e.local_to_plane(Point::new(906.0, 0.0)).x;
     assert!(near(xb, xe));
-    // 两块屏之间形成传送门
-    let t = l.topology(&Default::default());
-    let r = t
-        .step(
-            &at(&t, &sid(A, "builtin"), Point::new(xb, b.rect.y + (5.0 / 686.0))),
-            (0.0, -(10.0 / 686.0)),
-        )
-        .unwrap();
-    assert_eq!(r.to.screen, sid(A, "ext"));
 }
 
 #[test]
@@ -178,12 +158,6 @@ fn auto_places_devices_side_by_side_and_syncs() {
     );
     owners.insert(B, owner);
     assert!(l.overlaps().is_empty());
-    // 虚拟屏不参与传送门
-    let t = l.topology(&owners);
-    assert!(t.edges().iter().all(|e| e.segments.iter().all(|s| match &s.kind {
-        SegmentKind::Portal { to, .. } => to.display != "rdp",
-        SegmentKind::Wall => true,
-    })));
 
     // 断开 w → detached，其他屏幕不动；重新接上 → 恢复原位置
     l.sync_device(B, &[]);
@@ -377,6 +351,7 @@ fn tiny_real_overlap_is_separated_only_by_its_depth_with_reference_pinned() {
 
 // ---------- 传送门 ----------
 
+#[test]
 fn gain_and_speed_modes() {
     let l = layout(vec![
         screen(A, "a", Rect::new(0.0, 0.0, 600.0 / 686.0, 340.0 / 686.0), 3.0 * 686.0),
@@ -404,15 +379,6 @@ fn gain_and_speed_modes() {
         (1.0 / 686.0) / 3.0
     ));
     assert!(close(t.reference_per_native_unit(&sid(B, "tv")).unwrap(), 0.25 / 686.0));
-    // 从 a 右边 10/686 reference units 处向右 20 手部 plane：a 上走 10/686 reference units，剩余 10 手部 plane 在电视上 × 2 = 20/686 reference units。
-    let r = t
-        .step(
-            &at(&t, &sid(A, "a"), Point::new(590.0 / 686.0, 100.0 / 686.0)),
-            ((20.0 / 686.0), 0.0),
-        )
-        .unwrap();
-    assert_eq!(r.to.screen, sid(B, "tv"));
-    assert!(close(plane(&t, &r.to).x, 620.0 / 686.0));
 
     for id in [A, B] {
         owners.insert(
@@ -428,14 +394,6 @@ fn gain_and_speed_modes() {
     let ka = t.plane_gain(&sid(A, "a")).unwrap();
     let kt = t.plane_gain(&sid(B, "tv")).unwrap();
     assert!(close(kt / ka, 2.0));
-    let hand_a = (600.0 / 686.0) / ka;
-    let r = t
-        .step(
-            &at(&t, &sid(B, "tv"), Point::new(600.0 / 686.0, 10.0 / 686.0)),
-            (hand_a * 0.5, 0.0),
-        )
-        .unwrap();
-    assert!(close(plane(&t, &r.to).x, (600.0 / 686.0) + (600.0 / 686.0)));
 }
 
 #[test]
@@ -468,7 +426,6 @@ fn plane_roundtrip_and_clamping() {
         local: Point::default(),
     };
     assert!(t.to_plane(&unknown).is_none());
-    assert!(t.step(&unknown, ((1.0 / 686.0), (1.0 / 686.0))).is_none());
 }
 
 fn three_in_a_row() -> Layout {
@@ -489,6 +446,7 @@ fn three_in_a_row() -> Layout {
     ])
 }
 
+#[test]
 fn move_screen_preserves_free_positions_and_only_resolves_overlap() {
     let mut l = layout(vec![
         screen(A, "a", Rect::new(0.0, 0.0, 500.0 / 686.0, 300.0 / 686.0), 2.0 * 686.0),
@@ -848,8 +806,6 @@ fn serde_roundtrip() {
     let json = serde_json::to_string(&l).unwrap();
     let back: Layout = serde_json::from_str(&json).unwrap();
     assert_eq!(back, l);
-    let edges = serde_json::to_string(&l.topology(&Default::default()).edges()).unwrap();
-    assert!(edges.contains("Portal"));
 }
 
 // ---------- 性质测试 ----------
@@ -891,14 +847,6 @@ fn arb_layout() -> impl Strategy<Value = Layout> {
     (arb_screens(), any::<bool>()).prop_map(|(screens, walls)| {
         let mut l = layout(screens);
         l.settings.walls = walls;
-        l
-    })
-}
-
-/// 修复重叠后的随机布局。
-fn arb_logical() -> impl Strategy<Value = Layout> {
-    arb_layout().prop_map(|mut l| {
-        l.repair_overlaps();
         l
     })
 }
@@ -957,6 +905,7 @@ fn owner_device_exclusion_keeps_shared_geometry_and_geometry_settings() {
     assert_eq!(saved.screens, placements);
 }
 
+#[test]
 fn hidden_missing_and_offline_geometry_do_not_redirect_sources() {
     assert!(
         !Layout::default()
@@ -985,41 +934,6 @@ fn hidden_missing_and_offline_geometry_do_not_redirect_sources() {
     assert_eq!(saved.screens.len(), 2);
     owners.entry(B).or_default().screen_shared = true;
     assert!(!saved.effective(&owners).source_requires_target(B));
-}
-
-#[test]
-fn hidden_screen_is_absent_like_an_offline_one_across_unbounded_gaps() {
-    let mut owners: BTreeMap<DeviceId, OwnerLayoutPreferences> = BTreeMap::new();
-    let mut saved = layout(vec![
-        screen(A, "a", Rect::new(0., 0., 200. / 686.0, 160. / 686.0), 1. * 686.0),
-        screen(
-            X,
-            "x",
-            Rect::new(210. / 686.0, 0., 200. / 686.0, 160. / 686.0),
-            1. * 686.0,
-        ),
-        screen(
-            B,
-            "b",
-            Rect::new(10000. / 686.0, 0., 200. / 686.0, 160. / 686.0),
-            1. * 686.0,
-        ),
-    ]);
-    owners.entry(X).or_default().screen_shared = false;
-    let reaches_b = |saved: &Layout, owners: &BTreeMap<DeviceId, OwnerLayoutPreferences>| {
-        portals(&saved.topology(owners), &sid(A, "a"), Side::Right)
-    };
-    assert_eq!(
-        reaches_b(&saved, &owners),
-        portals(
-            &saved.topology_online(&Default::default(), |d| *d != X),
-            &sid(A, "a"),
-            Side::Right
-        )
-    );
-    assert_eq!(reaches_b(&saved, &owners), vec![(0.0, 160. / 686.0, Some("b".into()))]);
-    saved.screens[2].rect.y = 170. / 686.0; // No along-edge overlap; only a corner/diagonal.
-    assert!(reaches_b(&saved, &owners).iter().all(|p| p.2.is_none()));
 }
 
 #[test]
@@ -1140,6 +1054,7 @@ fn moving_and_resizing_a_screen_transform_only_its_own_computer() {
     assert_eq!(layout.screens[1].rect.x - layout.screens[0].rect.x, 2.0);
 }
 
+#[test]
 fn reconnecting_unchanged_native_geometry_never_repairs_retained_placements() {
     let a = display("a", Rect::new(0.0, 0.0, 100.0, 100.0), (100, 100), None);
     let b = display("b", Rect::new(100.0, 0.0, 100.0, 100.0), (100, 100), None);

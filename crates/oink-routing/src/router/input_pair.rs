@@ -93,7 +93,6 @@ impl Router {
         }
         self.send_focus_state(peer);
         self.send_game_state(peer);
-        self.send_entry_protection(peer);
         self.sync_lock_escape();
         let interval = self.interval_us();
         self.next_sync = Some(self.next_sync.map_or(now + interval, |t| t.min(now + interval)));

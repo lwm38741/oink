@@ -4,9 +4,9 @@
 
 ## Windows x64 便携版
 
-解压 KVM-Lite-Windows-x64.zip，退出原版托盘程序后，在独立目录用普通用户运行 `KVM-Lite.exe`。不要覆盖原版程序。需要 Edge WebView2 Runtime。请保留文件名以便开机启动。使用独立的 `%LOCALAPPDATA%\KVM Lite` 数据目录和名为 KVM Lite 的当前用户登录项。首次使用重新配对。
+解压 KVM-Lite-Windows-x64.zip，退出原版托盘程序后，完整放入 `C:\Program Files\KVM-Lite`，运行 `KVM-Lite.exe` 并确认系统管理员授权。不要覆盖原版程序。需要 Edge WebView2 Runtime。请保留文件名以便开机启动。使用独立的 `%LOCALAPPDATA%\KVM Lite` 数据目录。登录自启开关使用当前用户的最高权限计划任务 `KVM Lite - 用户名`，仅在标准安装位置可用。升级 Lite 时原有配对与自定义映射继续使用。
 
-此版本使用当前用户桌面的键鼠接口，不安装或依赖原版系统服务。无法控制登录前、锁屏、UAC 安全桌面，管理员窗口的输入可能受限。关闭窗口仍可从托盘操作，选择退出才会停止共享。回退前请先关闭精简版的开机启动并退出。
+此版本使用当前用户桌面的键鼠接口，不安装或依赖原版系统服务。无法控制登录前、锁屏、UAC 安全桌面。仅与可信设备配对，远端可操作当前桌面的管理员窗口。关闭窗口仍可从托盘操作，选择退出才会停止共享。回退前请先关闭精简版的开机启动并退出。
 
 在 Windows x64 的 Visual Studio C++、Windows SDK、Rust 1.99.0 MSVC、CMake、Node、Python 3.10+ 环境中，使用 PowerShell 执行下列命令。也可手动运行 [Windows Lite 构建工作流](.github/workflows/windows-lite.yml)，选择 build 生成便携包或 check 检查测试目标。
 
@@ -42,9 +42,9 @@ python packaging/windows/bundle-lite.py target/release/oink.exe target/portable
 
 ## 裁剪范围
 
-- 首页只显示设备列表。移除画布、壁纸、布局方案、修改系统排列、分屏增益、尾迹、赞助和项目链接。保留跨屏路由所需的显示器几何数据、设备管理及实时延迟数值。
+- 首页只显示设备列表。移除画布、壁纸、布局方案、修改系统排列、分屏增益、尾迹、赞助和项目链接。设备间仅靠快捷键跳转。保留同机多屏定位需要的几何数据、设备管理及实时延迟数值。
 - 移除跨机剪贴板、文件拖放、文件提供服务、粘贴为文件扩展、自动解锁、保持常亮、退出确认、长按 Esc、屏蔽名单管理、外观和通知级别设置。保留拒绝配对、授权检查和必要的状态提示。
-- 快捷键保留输入禁用恢复、指针锁定逃脱、跳转到指定设备。保留音频和麦克风控制，移除设备行麦克风图标和麦克风静音快捷键。本包不附带或代装需要上游签名的虚拟麦克风驱动。
+- 快捷键保留输入禁用恢复、指针锁定逃脱、跳转到指定设备。只保留系统声音传输，移除麦克风采集、转发、虚拟设备和授权。指针锁定逃脱键不会跳到另一台设备。Windows 新配置默认关闭模拟 Mac 滚动。
 - 去除应用内更新、卸载、重新欢迎、诊断包、崩溃及性能上报、延迟和音频历史图表。保留本地日志级别及容量限制。升级与回退由用户手动换包。
 - 为兼容 v1，保留必需的协议编号、消息定义、配置字段和拒绝不支持操作的逻辑。v1 协商要求保留 `oink.clipboard/1` 基础标记，Mac 客户端没有注册剪贴板同步服务。Windows 服务专用的维护和校验源码不进入 Mac 应用。Windows 便携包仅包含用户桌面程序和说明、许可证文件。
 
@@ -70,6 +70,6 @@ cargo test --locked -p oink-agent --test remote_api --test input_permissions --t
 
 ## Source and notices
 
-KVM Lite is an independently modified macOS and Windows client derived from Oink. The original authors do not maintain this fork. The default Mac-to-Windows mapping mirrors both modifier sides. The compact client retains input and audio while removing clipboard and file sharing, layout editing, telemetry, in-app updates and history charts. The Windows x64 portable build runs in the current user session without a system service.
+KVM Lite is an independently modified macOS and Windows client derived from Oink. The original authors do not maintain this fork. The default Mac-to-Windows mapping mirrors both modifier sides. The compact client retains input and audio while removing clipboard and file sharing, layout editing, telemetry, in-app updates and history charts. The Windows build requests administrator rights on the interactive desktop without a service. Device switching is hotkey-only. Only system output audio is shared.
 
 See [privacy](PRIVACY.md), [NOTICE](NOTICE), [GPL-3.0-only](LICENSE), [additional terms](LICENSE-ADDITIONAL-TERMS.md) and [third-party notices](THIRD_PARTY_LICENSES.md). The retained upstream inventory includes components omitted from this smaller package.

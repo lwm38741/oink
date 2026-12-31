@@ -20,6 +20,8 @@ magic, = struct.unpack_from('<H', data, offset+24)
 subsystem, = struct.unpack_from('<H', data, offset+24+68)
 if (signature, arch, magic, subsystem) != (b'PE\0\0', 0x8664, 0x20b, 2):
     parser.error('Expected a Windows x64 GUI executable')
+if b'requireAdministrator' not in data:
+    parser.error('Missing Windows administrator manifest')
 inventory = json.loads((root / 'third-party-licenses.json').read_text(encoding='utf-8'))
 for item in inventory['components']:
     for ref in item.get('licenseFiles', []):

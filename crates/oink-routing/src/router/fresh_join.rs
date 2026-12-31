@@ -24,7 +24,6 @@ impl Router {
         self.lock_escape_keys.clear();
         self.last_lock_escape = false;
         self.lock_escape_target = None;
-        self.entry_protection = Default::default();
         self.peers.clear();
     }
 

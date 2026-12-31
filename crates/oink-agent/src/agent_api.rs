@@ -698,7 +698,6 @@ pub(crate) fn default_hotkeys() -> Vec<Hotkey> {
 pub(crate) fn input_settings(node: &Node) -> InputSettings {
     let s = node.settings();
     let r = &s.routing;
-    let layout_settings = node.layout().0.settings;
     let speed_mode = s.speed_mode;
     let contacts_injection_available = node.contacts_injection_available();
     InputSettings {
@@ -738,7 +737,6 @@ pub(crate) fn input_settings(node: &Node) -> InputSettings {
         gestures_enabled: r.forward_gestures,
         return_pointer_on_display_sleep: r.return_pointer_on_display_sleep,
         wake_displays_on_input: r.wake_displays_on_input,
-        gap_travel: layout_settings.gap_travel,
     }
 }
 
@@ -1209,10 +1207,6 @@ impl AgentApi for Node {
             }
         })?;
         drop(_gate);
-        if patch.value().get("gap_travel").is_some() && self.layout().0.settings.gap_travel != s.gap_travel {
-            self.link_config()?
-                .edit_settings(Box::new(move |layout| layout.gap_travel = s.gap_travel))?;
-        }
         Ok(())
     }
 
